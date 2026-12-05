@@ -46,10 +46,11 @@ pub fn path() -> PathBuf {
 
 impl Config {
     pub fn load() -> Self {
+        fs::read_to_string(path()).map_or_else(|_| Self::default(), |t| Self::parse(&t))
+    }
+
+    fn parse(text: &str) -> Self {
         let mut c = Self::default();
-        let Ok(text) = fs::read_to_string(path()) else {
-            return c;
-        };
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
@@ -110,8 +111,15 @@ impl Config {
         if let Some(dir) = p.parent() {
             fs::create_dir_all(dir)?;
         }
+        // Write-then-rename so the overlay never reads a half-written file.
+        let tmp = p.with_extension("tmp");
+        fs::write(&tmp, self.to_text())?;
+        fs::rename(tmp, p)
+    }
+
+    fn to_text(self) -> String {
         let [r, g, b, a] = self.color;
-        let text = format!(
+        format!(
             "enabled={}\nlength={}\nthickness={}\ngap={}\ndot={}\ndot_size={}\noutline={}\ncolor=#{r:02x}{g:02x}{b:02x}{a:02x}\noffset_x={}\noffset_y={}\nzoom_size={}\nzoom_factor={}\n",
             self.enabled,
             self.length,
@@ -124,10 +132,57 @@ impl Config {
             self.offset_y,
             self.zoom_size,
             self.zoom_factor,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_round_trip() {
+        let c = Config {
+            enabled: false,
+            length: 12,
+            dot: true,
+            color: [1, 2, 3, 4],
+            offset_x: -7,
+            zoom_factor: 2.5,
+            ..Config::default()
+        };
+        assert!(Config::parse(&c.to_text()) == c);
+        assert!(Config::parse(&Config::default().to_text()) == Config::default());
+    }
+
+    #[test]
+    fn parse_clamps_and_skips_junk() {
+        let c = Config::parse("thickness=0\nzoom_size=9999\nzoom_factor=abc\ngarbage\ngap = 3\n");
+        assert_eq!(c.thickness, 1);
+        assert_eq!(c.zoom_size, 600);
+        assert_eq!(c.zoom_factor, Config::default().zoom_factor);
+        assert_eq!(c.gap, 3);
+    }
+
+    #[test]
+    fn rects_are_symmetric_and_scaled() {
+        let c = Config::default(); // length 8, thickness 2, gap 4, no dot
+        assert_eq!(
+            c.rects(0, 0, 1),
+            [
+                (-12, -1, -4, 1),
+                (4, -1, 12, 1),
+                (-1, -12, 1, -4),
+                (-1, 4, 1, 12)
+            ]
         );
-        // Write-then-rename so the overlay never reads a half-written file.
-        let tmp = p.with_extension("tmp");
-        fs::write(&tmp, text)?;
-        fs::rename(tmp, p)
+        assert_eq!(c.rects(10, 10, 2)[1], (18, 8, 34, 12));
+        let dot_only = Config {
+            length: 0,
+            dot: true,
+            dot_size: 3,
+            ..c
+        };
+        assert_eq!(dot_only.rects(0, 0, 1), [(-1, -1, 2, 2)]);
     }
 }
