@@ -387,9 +387,13 @@ impl Crop {
             return None;
         }
         let mut data = Vec::with_capacity(n * n * 4);
+        // DMA-BUF mappings are uncached: byte-sized reads each cross the bus (~36 ms for
+        // 150x150), so copy whole rows with memcpy first and convert from cached memory.
+        let mut row = vec![0; n * 4];
         for y in 0..n {
             let start = self.offset + (y0 + y) * self.stride + x0 * 4;
-            for px in src[start..start + n * 4].as_chunks::<4>().0 {
+            row.copy_from_slice(&src[start..start + n * 4]);
+            for px in row.as_chunks::<4>().0 {
                 let (r, b) = if self.swap {
                     (px[0], px[2])
                 } else {
