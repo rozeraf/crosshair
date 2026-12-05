@@ -39,6 +39,7 @@ use smithay_client_toolkit::{
 
 use crate::{
     config::{self, Config},
+    hold,
     tray::Tray,
     zoom::{self, Capture},
 };
@@ -132,6 +133,18 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
         })
         .map_err(|e| e.error)?;
+    let (hold_tx, hold_rx) = channel::channel();
+    event_loop
+        .handle()
+        .insert_source(hold_rx, |event, _, state: &mut State| {
+            if let channel::Event::Msg(pressed) = event
+                && pressed != state.zoom.is_some()
+            {
+                state.toggle_zoom();
+            }
+        })
+        .map_err(|e| e.error)?;
+    hold::watch(hold_tx);
     let mut state = State {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),

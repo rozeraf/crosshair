@@ -110,7 +110,7 @@ impl eframe::App for App {
             });
             ui.label(
                 egui::RichText::new(
-                    "Toggle zoom with a niri bind:\nMod+Z { spawn \"crosshair\" \"--zoom\"; }",
+                    "Hold Mouse5 to zoom (needs the input group).\n`crosshair --zoom` toggles it.",
                 )
                 .small()
                 .weak(),

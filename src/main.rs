@@ -1,5 +1,6 @@
 mod config;
 mod gui;
+mod hold;
 mod overlay;
 mod tray;
 mod zoom;
