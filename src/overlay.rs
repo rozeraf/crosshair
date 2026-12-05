@@ -1,12 +1,14 @@
 use std::{
     error::Error,
-    fs,
-    path::PathBuf,
+    ffi::CString,
+    fs::{self, File},
+    io::{self, Read},
+    os::{fd::FromRawFd, unix::ffi::OsStrExt},
+    path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicU32, Ordering},
     },
-    time::Duration,
     time::SystemTime,
 };
 
@@ -17,7 +19,7 @@ use smithay_client_toolkit::{
     delegate_registry,
     output::{OutputHandler, OutputState},
     reexports::{
-        calloop::{EventLoop, channel},
+        calloop::{EventLoop, Interest, Mode, PostAction, channel, generic::Generic},
         calloop_wayland_source::WaylandSource,
         client::{
             Connection, QueueHandle,
@@ -80,6 +82,31 @@ pub fn is_running() -> bool {
             fs::read_to_string(format!("/proc/{pid}/cmdline"))
                 .is_ok_and(|c| c.contains("--overlay"))
         })
+}
+
+/// inotify on the runtime dir (quit/zoom requests) and the config dir (saves), so the
+/// loop sleeps until something happens instead of polling.
+fn watch_files() -> io::Result<File> {
+    // SAFETY: plain syscall; a non-negative result is a new fd we own.
+    let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: fd is valid and owned by nobody else.
+    let file = unsafe { File::from_raw_fd(fd) };
+    let config_dir = config::path().parent().map(Path::to_path_buf);
+    for dir in [Some(runtime_dir()), config_dir].into_iter().flatten() {
+        fs::create_dir_all(&dir)?;
+        let dir = CString::new(dir.as_os_str().as_bytes())?;
+        // SAFETY: fd is a live inotify fd and dir a NUL-terminated path.
+        let wd = unsafe {
+            libc::inotify_add_watch(fd, dir.as_ptr(), libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO)
+        };
+        if wd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(file)
 }
 
 fn mtime() -> Option<SystemTime> {
@@ -145,6 +172,18 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         })
         .map_err(|e| e.error)?;
     hold::watch(hold_tx);
+    event_loop
+        .handle()
+        .insert_source(
+            Generic::new(watch_files()?, Interest::READ, Mode::Level),
+            |_, file, _| {
+                // Only the wakeup matters; the loop below re-checks the files.
+                let mut buf = [0u8; 4096];
+                while (&**file).read(&mut buf).is_ok_and(|n| n > 0) {}
+                Ok(PostAction::Continue)
+            },
+        )
+        .map_err(|e| e.error)?;
     let mut state = State {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -163,16 +202,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         zoom_tx,
     };
 
-    let quit = Arc::new(AtomicBool::new(false));
-    let tray = Tray::new(quit.clone())
+    let tray = Tray::default()
         .spawn()
         .map_err(|e| eprintln!("crosshair overlay: tray unavailable: {e}"))
         .ok();
 
     let mut last = mtime();
-    while !state.exit && !quit.load(Ordering::Relaxed) {
-        // Short timeout: the zoom bind should react without a noticeable delay.
-        event_loop.dispatch(Duration::from_millis(50), &mut state)?;
+    while !state.exit {
+        event_loop.dispatch(None, &mut state)?;
         if fs::remove_file(quit_path()).is_ok() {
             break;
         }

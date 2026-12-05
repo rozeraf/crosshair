@@ -1,28 +1,18 @@
-use std::{
-    process::{Child, Command, Stdio},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::process::{Child, Command, Stdio};
 
 use ksni::{
     MenuItem,
     menu::{CheckmarkItem, StandardItem},
 };
 
-use crate::config::Config;
+use crate::{config::Config, overlay};
 
+#[derive(Default)]
 pub struct Tray {
-    pub exit: Arc<AtomicBool>,
     gui: Option<Child>,
 }
 
 impl Tray {
-    pub fn new(exit: Arc<AtomicBool>) -> Self {
-        Self { exit, gui: None }
-    }
-
     fn open_settings(&mut self) {
         if let Some(child) = &mut self.gui
             && matches!(child.try_wait(), Ok(None))
@@ -89,7 +79,10 @@ impl ksni::Tray for Tray {
                     if let Some(child) = &mut t.gui {
                         let _ = child.kill();
                     }
-                    t.exit.store(true, Ordering::Relaxed);
+                    // Goes through the file so the overlay's inotify wakes it up.
+                    if let Err(e) = overlay::request_quit() {
+                        eprintln!("crosshair: failed to quit: {e}");
+                    }
                 }),
                 ..Default::default()
             }
