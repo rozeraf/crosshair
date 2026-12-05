@@ -4,7 +4,7 @@ use eframe::egui;
 
 use crate::{config::Config, overlay};
 
-const SIZE: [f32; 2] = [340.0, 545.0];
+const SIZE: [f32; 2] = [340.0, 680.0];
 const PREVIEW_H: f32 = 150.0;
 
 pub fn run() -> eframe::Result {
@@ -100,6 +100,21 @@ impl eframe::App for App {
                     egui::Slider::new(&mut c.offset_y, -200..=200),
                 );
             });
+            section(ui, "Zoom", |ui| {
+                row(ui, "Area", egui::Slider::new(&mut c.zoom_size, 50..=400));
+                row(
+                    ui,
+                    "Magnify",
+                    egui::Slider::new(&mut c.zoom_factor, 1.5..=8.0).step_by(0.5),
+                );
+            });
+            ui.label(
+                egui::RichText::new(
+                    "Toggle zoom with a niri bind:\nMod+Z { spawn \"crosshair\" \"--zoom\"; }",
+                )
+                .small()
+                .weak(),
+            );
 
             if let Some(e) = &self.error {
                 ui.colored_label(egui::Color32::RED, e);

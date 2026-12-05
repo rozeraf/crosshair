@@ -12,6 +12,9 @@ pub struct Config {
     pub color: [u8; 4],
     pub offset_x: i32,
     pub offset_y: i32,
+    /// Side of the captured center square, in screen pixels.
+    pub zoom_size: u32,
+    pub zoom_factor: f32,
 }
 
 impl Default for Config {
@@ -27,6 +30,8 @@ impl Default for Config {
             color: [0, 255, 0, 255],
             offset_x: 0,
             offset_y: 0,
+            zoom_size: 150,
+            zoom_factor: 3.0,
         }
     }
 }
@@ -62,6 +67,12 @@ impl Config {
                 ("dot_size", Some(n)) => c.dot_size = n.clamp(1, 100) as u32,
                 ("offset_x", Some(n)) => c.offset_x = n.clamp(-2000, 2000) as i32,
                 ("offset_y", Some(n)) => c.offset_y = n.clamp(-2000, 2000) as i32,
+                ("zoom_size", Some(n)) => c.zoom_size = n.clamp(20, 600) as u32,
+                ("zoom_factor", _) => {
+                    if let Ok(f) = v.parse::<f32>() {
+                        c.zoom_factor = f.clamp(1.0, 10.0);
+                    }
+                }
                 ("color", _) => {
                     if let Ok(rgba) = u32::from_str_radix(v.trim_start_matches('#'), 16) {
                         c.color = rgba.to_be_bytes();
@@ -101,7 +112,7 @@ impl Config {
         }
         let [r, g, b, a] = self.color;
         let text = format!(
-            "enabled={}\nlength={}\nthickness={}\ngap={}\ndot={}\ndot_size={}\noutline={}\ncolor=#{r:02x}{g:02x}{b:02x}{a:02x}\noffset_x={}\noffset_y={}\n",
+            "enabled={}\nlength={}\nthickness={}\ngap={}\ndot={}\ndot_size={}\noutline={}\ncolor=#{r:02x}{g:02x}{b:02x}{a:02x}\noffset_x={}\noffset_y={}\nzoom_size={}\nzoom_factor={}\n",
             self.enabled,
             self.length,
             self.thickness,
@@ -111,6 +122,8 @@ impl Config {
             self.outline,
             self.offset_x,
             self.offset_y,
+            self.zoom_size,
+            self.zoom_factor,
         );
         // Write-then-rename so the overlay never reads a half-written file.
         let tmp = p.with_extension("tmp");
