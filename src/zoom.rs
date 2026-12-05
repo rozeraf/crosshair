@@ -49,10 +49,16 @@ pub struct Capture {
 }
 
 impl Capture {
-    pub fn start(generation: u32, size: Arc<AtomicU32>, tx: Sender<Event>) -> Self {
+    /// `offset`: crosshair position relative to the output center, in logical pixels.
+    pub fn start(
+        generation: u32,
+        size: Arc<AtomicU32>,
+        offset: (i32, i32),
+        tx: Sender<Event>,
+    ) -> Self {
         let (stop, stop_rx) = pw::channel::channel();
         thread::spawn(move || {
-            let error = run(generation, &size, &tx, stop_rx)
+            let error = run(generation, &size, offset, &tx, stop_rx)
                 .err()
                 .map(|e| e.to_string());
             let _ = tx.send(Event::Stopped { generation, error });
@@ -67,25 +73,78 @@ impl Drop for Capture {
     }
 }
 
-fn focused_window_id() -> Result<u64, Box<dyn Error>> {
+fn niri(request: &str) -> Result<String, Box<dyn Error>> {
     let path = std::env::var_os("NIRI_SOCKET").ok_or("NIRI_SOCKET is not set (zoom needs niri)")?;
     let mut sock = UnixStream::connect(path)?;
-    sock.write_all(b"\"FocusedWindow\"\n")?;
+    sock.write_all(format!("\"{request}\"\n").as_bytes())?;
     sock.shutdown(Shutdown::Write)?;
     let mut reply = String::new();
     sock.read_to_string(&mut reply)?;
-    let rest = reply.split_once("\"id\":").ok_or("no focused window")?.1;
-    let id: String = rest.chars().take_while(char::is_ascii_digit).collect();
-    Ok(id.parse()?)
+    Ok(reply)
+}
+
+/// Number or array of numbers after `"key":`. Keys can't be faked by window titles:
+/// quotes inside JSON strings are escaped, so `key":` never matches there.
+fn numbers(json: &str, key: &str) -> Option<Vec<f64>> {
+    let rest = json.split_once(&format!("\"{key}\":"))?.1;
+    let list = match rest.strip_prefix('[') {
+        Some(r) => r.split_once(']')?.0,
+        None => rest.split([',', '}']).next()?,
+    };
+    list.split(',').map(|v| v.trim().parse().ok()).collect()
+}
+
+/// Where the crosshair is relative to the focused window.
+struct Target {
+    window: u64,
+    /// Window size in logical pixels.
+    size: (f64, f64),
+    /// Crosshair position relative to the window center, in logical pixels.
+    delta: (f64, f64),
+}
+
+fn target(offset: (i32, i32)) -> Result<Target, Box<dyn Error>> {
+    let win = niri("FocusedWindow")?;
+    let window = *numbers(&win, "id")
+        .ok_or("no focused window")?
+        .first()
+        .ok_or("bad id")?;
+    let size = match numbers(&win, "window_size").as_deref() {
+        Some(&[w, h]) => (w, h),
+        _ => return Err("no window size".into()),
+    };
+    let (ox, oy) = (f64::from(offset.0), f64::from(offset.1));
+    // niri reports positions only for floating windows; tiled and fullscreen ones are
+    // assumed to be centered on the output (true for fullscreen games).
+    let output = niri("FocusedOutput")?;
+    let logical = output.split_once("\"logical\":").map(|(_, l)| l);
+    let delta = match (
+        numbers(&win, "tile_pos_in_workspace_view").as_deref(),
+        numbers(&win, "window_offset_in_tile").as_deref(),
+        logical.and_then(|l| numbers(l, "width")).as_deref(),
+        logical.and_then(|l| numbers(l, "height")).as_deref(),
+    ) {
+        (Some(&[tx, ty]), Some(&[wx, wy]), Some(&[ow]), Some(&[oh])) => (
+            ow / 2.0 + ox - (tx + wx + size.0 / 2.0),
+            oh / 2.0 + oy - (ty + wy + size.1 / 2.0),
+        ),
+        _ => (ox, oy),
+    };
+    Ok(Target {
+        window: window as u64,
+        size,
+        delta,
+    })
 }
 
 fn run(
     generation: u32,
     size: &Arc<AtomicU32>,
+    offset: (i32, i32),
     tx: &Sender<Event>,
     stop: pw::channel::Receiver<()>,
 ) -> Result<(), Box<dyn Error>> {
-    let window = focused_window_id()?;
+    let target = target(offset)?;
     let conn = Connection::session()?;
     let screencast = Proxy::new(&conn, DEST, "/org/gnome/Mutter/ScreenCast", DEST)?;
     let session_path: OwnedObjectPath =
@@ -97,7 +156,7 @@ fn run(
         "org.gnome.Mutter.ScreenCast.Session",
     )?;
     let props = HashMap::from([
-        ("window-id", Value::U64(window)),
+        ("window-id", Value::U64(target.window)),
         // 0 = hidden: the game's own cursor/crosshair is inside the window anyway.
         ("cursor-mode", Value::U32(0)),
     ]);
@@ -116,7 +175,7 @@ fn run(
         .body()
         .deserialize()?;
 
-    let result = stream_frames(node, generation, size, tx, stop);
+    let result = stream_frames(node, generation, size, &target, tx, stop);
     let _ = session.call::<_, _, ()>("Stop", &());
     result
 }
@@ -125,6 +184,7 @@ fn stream_frames(
     node: u32,
     generation: u32,
     size: &Arc<AtomicU32>,
+    target: &Target,
     tx: &Sender<Event>,
     stop: pw::channel::Receiver<()>,
 ) -> Result<(), Box<dyn Error>> {
@@ -153,6 +213,7 @@ fn stream_frames(
 
     let size = size.clone();
     let tx = tx.clone();
+    let (window_w, delta) = (target.size.0, target.delta);
     let _listener = stream
         .add_local_listener_with_user_data(VideoInfoRaw::default())
         .state_changed({
@@ -183,11 +244,18 @@ fn stream_frames(
             if d.chunk().size() == 0 {
                 return;
             }
+            let (width, height) = (format.size().width, format.size().height);
+            // Logical to buffer pixels (the window may be scaled).
+            let scale = f64::from(width) / window_w.max(1.0);
             let crop = Crop {
                 offset: d.chunk().offset() as usize,
                 stride: d.chunk().stride() as usize,
-                width: format.size().width as usize,
-                height: format.size().height as usize,
+                width: width as usize,
+                height: height as usize,
+                center: (
+                    (f64::from(width) / 2.0 + delta.0 * scale).max(0.0) as usize,
+                    (f64::from(height) / 2.0 + delta.1 * scale).max(0.0) as usize,
+                ),
                 n: size.load(Ordering::Relaxed) as usize,
                 swap: matches!(format.format(), VideoFormat::RGBx | VideoFormat::RGBA),
             };
@@ -292,25 +360,29 @@ fn stream_frames(
     Ok(())
 }
 
-/// Where the centered square lives inside a frame.
+/// Where the square under the crosshair lives inside a frame.
 struct Crop {
     offset: usize,
     stride: usize,
     width: usize,
     height: usize,
+    /// Crosshair position in frame pixels.
+    center: (usize, usize),
     n: usize,
     /// Source is RGB order instead of BGR.
     swap: bool,
 }
 
 impl Crop {
-    /// Returns the side length and B, G, R, A pixels of the center square.
+    /// Returns the side length and B, G, R, A pixels of the square around `center`,
+    /// pushed inside the frame near its edges.
     fn apply(&self, src: &[u8]) -> Option<(usize, Vec<u8>)> {
         let n = self.n.min(self.width).min(self.height);
         if n == 0 {
             return None;
         }
-        let (x0, y0) = ((self.width - n) / 2, (self.height - n) / 2);
+        let x0 = self.center.0.saturating_sub(n / 2).min(self.width - n);
+        let y0 = self.center.1.saturating_sub(n / 2).min(self.height - n);
         if self.offset + (y0 + n - 1) * self.stride + (x0 + n) * 4 > src.len() {
             return None;
         }
@@ -363,5 +435,45 @@ fn read_dmabuf<R>(fd: i32, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
         sync(DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
         libc::munmap(ptr, len);
         Some(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIN: &str = r#"{"Ok":{"FocusedWindow":{"id":42,"title":"a \"window_size\":[1,2]","layout":{"tile_size":[828.0,1000.0],"window_size":[828,1000],"tile_pos_in_workspace_view":null,"window_offset_in_tile":[0.0,0.0]}}}}"#;
+
+    #[test]
+    fn numbers_parse_values_lists_and_null() {
+        assert_eq!(numbers(WIN, "id"), Some(vec![42.0]));
+        assert_eq!(numbers(WIN, "window_size"), Some(vec![828.0, 1000.0]));
+        assert_eq!(numbers(WIN, "tile_pos_in_workspace_view"), None);
+        assert_eq!(numbers(WIN, "missing"), None);
+    }
+
+    fn crop(center: (usize, usize)) -> Crop {
+        Crop {
+            offset: 0,
+            stride: 16,
+            width: 4,
+            height: 4,
+            center,
+            n: 2,
+            swap: false,
+        }
+    }
+
+    /// 4x4 frame where pixel (x, y) has blue = x and green = y.
+    fn frame() -> Vec<u8> {
+        (0..16u8).flat_map(|i| [i % 4, i / 4, 0, 0]).collect()
+    }
+
+    #[test]
+    fn crop_follows_center_and_stays_inside() {
+        let first = |c: Crop| c.apply(&frame()).map(|(n, d)| (n, d[0], d[1]));
+        assert_eq!(first(crop((2, 2))), Some((2, 1, 1)));
+        assert_eq!(first(crop((3, 1))), Some((2, 2, 0)));
+        assert_eq!(first(crop((100, 100))), Some((2, 2, 2)));
     }
 }

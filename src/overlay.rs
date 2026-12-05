@@ -198,14 +198,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Logical surface size: big enough for the crosshair plus its offset from the center,
-/// and for the zoom circle of diameter `zoom` when it is shown.
+/// Logical surface size: big enough for the crosshair, or the zoom circle of diameter
+/// `zoom` around it, plus its offset from the center.
 fn surface_size(c: &Config, zoom: u32) -> (u32, u32) {
     let ext = (c.gap + c.length).max(c.dot_size).max(c.thickness) + 2;
-    let zoom = zoom.div_ceil(2) + 1;
+    let ext = ext.max(zoom.div_ceil(2) + 1);
     (
-        2 * (ext + c.offset_x.unsigned_abs()).max(zoom),
-        2 * (ext + c.offset_y.unsigned_abs()).max(zoom),
+        2 * (ext + c.offset_x.unsigned_abs()),
+        2 * (ext + c.offset_y.unsigned_abs()),
     )
 }
 
@@ -264,6 +264,7 @@ impl State {
                 _capture: Capture::start(
                     self.zoom_generation,
                     self.zoom_size.clone(),
+                    (self.cfg.offset_x, self.cfg.offset_y),
                     self.zoom_tx.clone(),
                 ),
                 frame: None,
@@ -311,11 +312,14 @@ impl State {
             return;
         };
         canvas.fill(0);
+        let c = &self.cfg;
+        let cx = (self.size.0 as i32 / 2 + c.offset_x) * s;
+        let cy = (self.size.1 as i32 / 2 + c.offset_y) * s;
 
         if let Some((n, data)) = self.zoom.as_ref().and_then(|z| z.frame.as_ref()) {
             let n = *n as i32;
             let d = (n as f32 * self.cfg.zoom_factor) as i32;
-            let (zx, zy) = (w / 2 - d / 2, h / 2 - d / 2);
+            let (zx, zy) = (cx - d / 2, cy - d / 2);
             let r = d as f32 / 2.0;
             let inner = (r - 2.0 * s as f32).powi(2);
             for y in 0..d {
@@ -338,10 +342,7 @@ impl State {
             }
         }
 
-        let c = &self.cfg;
         if c.enabled {
-            let cx = (self.size.0 as i32 / 2 + c.offset_x) * s;
-            let cy = (self.size.1 as i32 / 2 + c.offset_y) * s;
             let rects = c.rects(cx, cy, s);
 
             let [r, gr, b, a] = c.color;
