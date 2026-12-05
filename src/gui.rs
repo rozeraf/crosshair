@@ -120,6 +120,16 @@ impl eframe::App for App {
             }
         }
     }
+
+    // Closing with the crosshair off quits entirely instead of staying in the tray.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if !self.cfg.enabled
+            && overlay::is_running()
+            && let Err(e) = overlay::request_quit()
+        {
+            eprintln!("crosshair: failed to stop overlay: {e}");
+        }
+    }
 }
 
 fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {

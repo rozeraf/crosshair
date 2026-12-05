@@ -42,11 +42,23 @@ use crate::{
     tray::Tray,
 };
 
-fn pid_path() -> PathBuf {
+fn runtime_dir() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("crosshair.pid")
+}
+
+fn pid_path() -> PathBuf {
+    runtime_dir().join("crosshair.pid")
+}
+
+fn quit_path() -> PathBuf {
+    runtime_dir().join("crosshair.quit")
+}
+
+/// Ask a running overlay to exit; it polls for this file in its main loop.
+pub fn request_quit() -> std::io::Result<()> {
+    fs::write(quit_path(), "")
 }
 
 pub fn is_running() -> bool {
@@ -68,6 +80,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         return Err("already running".into());
     }
     fs::write(pid_path(), std::process::id().to_string())?;
+    let _ = fs::remove_file(quit_path());
 
     let conn = Connection::connect_to_env()?;
     let (globals, queue) = registry_queue_init(&conn)?;
@@ -121,6 +134,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut last = mtime();
     while !state.exit && !quit.load(Ordering::Relaxed) {
         event_loop.dispatch(Duration::from_millis(200), &mut state)?;
+        if fs::remove_file(quit_path()).is_ok() {
+            break;
+        }
         let now = mtime();
         if now != last {
             last = now;
