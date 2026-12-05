@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Crosshair
+Comment=Crosshair overlay for Wayland
+Exec=crosshair
+Icon=crosshair
+Terminal=false
+Categories=Utility;
+Keywords=overlay;aim;reticle;
+StartupWMClass=crosshair
