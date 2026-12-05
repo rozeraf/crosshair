@@ -110,7 +110,7 @@ impl eframe::App for App {
             });
             ui.label(
                 egui::RichText::new(
-                    "Hold Mouse5 to zoom (needs the input group).\n`crosshair --zoom` toggles it.",
+                    "Hold Mouse5 to zoom (needs the udev rule).\n`crosshair --zoom` toggles it.",
                 )
                 .small()
                 .weak(),

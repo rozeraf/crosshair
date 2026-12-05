@@ -1,5 +1,5 @@
 //! Hold-to-zoom: niri binds only fire on press, so the mouse button is read straight
-//! from evdev. Needs read access to /dev/input (the `input` group).
+//! from evdev. Needs read access to the mouse (assets/70-crosshair-mouse.rules).
 
 use std::{
     collections::HashSet,
@@ -71,7 +71,7 @@ pub fn watch(tx: Sender<bool>) {
             if !found && denied && !warned {
                 warned = true;
                 eprintln!(
-                    "crosshair overlay: hold-to-zoom disabled: no access to /dev/input (add yourself to the input group)"
+                    "crosshair overlay: hold-to-zoom disabled: no access to the mouse (install assets/70-crosshair-mouse.rules)"
                 );
             }
             thread::sleep(Duration::from_secs(3));
