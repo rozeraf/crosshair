@@ -4,7 +4,7 @@ use eframe::egui;
 
 use crate::{config::Config, overlay};
 
-const SIZE: [f32; 2] = [340.0, 510.0];
+const SIZE: [f32; 2] = [340.0, 545.0];
 const PREVIEW_H: f32 = 150.0;
 
 pub fn run() -> eframe::Result {
@@ -104,6 +104,12 @@ impl eframe::App for App {
             if let Some(e) = &self.error {
                 ui.colored_label(egui::Color32::RED, e);
             }
+            // Settings are saved on every change, so Done only closes the window.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("  Done  ").clicked() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
         });
         if self.cfg != before {
             if let Err(e) = self.cfg.save() {
