@@ -1,0 +1,9 @@
+[package]
+name = "crosshair"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "wayland", "default_fonts"] }
+ksni = { version = "0.3.8", default-features = false, features = ["blocking", "async-io"] }
+smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop"] }

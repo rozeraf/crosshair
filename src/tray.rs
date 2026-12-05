@@ -1,0 +1,129 @@
+use std::{
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use ksni::{
+    MenuItem,
+    menu::{CheckmarkItem, StandardItem},
+};
+
+use crate::config::Config;
+
+pub struct Tray {
+    pub exit: Arc<AtomicBool>,
+    gui: Option<Child>,
+}
+
+impl Tray {
+    pub fn new(exit: Arc<AtomicBool>) -> Self {
+        Self { exit, gui: None }
+    }
+
+    fn open_settings(&mut self) {
+        if let Some(child) = &mut self.gui
+            && matches!(child.try_wait(), Ok(None))
+        {
+            return;
+        }
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        match Command::new(exe)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => self.gui = Some(child),
+            Err(e) => eprintln!("crosshair: failed to open settings: {e}"),
+        }
+    }
+}
+
+impl ksni::Tray for Tray {
+    fn id(&self) -> String {
+        "crosshair".into()
+    }
+
+    fn title(&self) -> String {
+        "Crosshair".into()
+    }
+
+    fn icon_pixmap(&self) -> Vec<ksni::Icon> {
+        vec![icon()]
+    }
+
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.open_settings();
+    }
+
+    fn menu(&self) -> Vec<MenuItem<Self>> {
+        vec![
+            StandardItem {
+                label: "Settings".into(),
+                activate: Box::new(|t: &mut Self| t.open_settings()),
+                ..Default::default()
+            }
+            .into(),
+            CheckmarkItem {
+                label: "Show crosshair".into(),
+                checked: Config::load().enabled,
+                activate: Box::new(|_| {
+                    let mut c = Config::load();
+                    c.enabled = !c.enabled;
+                    if let Err(e) = c.save() {
+                        eprintln!("crosshair: failed to save config: {e}");
+                    }
+                }),
+                ..Default::default()
+            }
+            .into(),
+            MenuItem::Separator,
+            StandardItem {
+                label: "Quit".into(),
+                icon_name: "application-exit".into(),
+                activate: Box::new(|t: &mut Self| {
+                    if let Some(child) = &mut t.gui {
+                        let _ = child.kill();
+                    }
+                    t.exit.store(true, Ordering::Relaxed);
+                }),
+                ..Default::default()
+            }
+            .into(),
+        ]
+    }
+}
+
+/// 32x32 white crosshair with a dark outline, ARGB32 big-endian as SNI expects.
+fn icon() -> ksni::Icon {
+    const N: i32 = 32;
+    let on = |x: i32, y: i32, pad: i32| {
+        let bar = |a: i32, b: i32| {
+            (13 - pad..19 + pad).contains(&a)
+                && ((2 - pad..11 + pad).contains(&b) || (21 - pad..30 + pad).contains(&b))
+        };
+        bar(x, y) || bar(y, x)
+    };
+    let mut data = Vec::with_capacity((N * N * 4) as usize);
+    for y in 0..N {
+        for x in 0..N {
+            let px = if on(x, y, 0) {
+                [255, 255, 255, 255]
+            } else if on(x, y, 2) {
+                [255, 0, 0, 0]
+            } else {
+                [0, 0, 0, 0]
+            };
+            data.extend_from_slice(&px);
+        }
+    }
+    ksni::Icon {
+        width: N,
+        height: N,
+        data,
+    }
+}
