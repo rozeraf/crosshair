@@ -107,6 +107,12 @@ impl eframe::App for App {
                     "Magnify",
                     egui::Slider::new(&mut c.zoom_factor, 1.5..=8.0).step_by(0.5),
                 );
+                ui.label("Circle");
+                ui.label(format!(
+                    "{} px on screen",
+                    (c.zoom_size as f32 * c.zoom_factor) as u32
+                ));
+                ui.end_row();
             });
             ui.label(
                 egui::RichText::new(
@@ -199,6 +205,12 @@ fn preview(ui: &mut egui::Ui, c: &Config) {
         )
         .expand(grow)
     };
+    // Faint ring: the area that gets magnified, at the same 1:1 scale.
+    painter.circle_stroke(
+        center + egui::vec2(c.offset_x as f32, c.offset_y as f32),
+        c.zoom_size as f32 / 2.0,
+        egui::Stroke::new(1.0, egui::Color32::from_gray(70)),
+    );
     let rects = c.rects(c.offset_x, c.offset_y, 1);
     let [r, g, b, a] = c.color;
     if c.outline {
