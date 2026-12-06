@@ -1,10 +1,13 @@
-use std::process::{Command, Stdio};
+use std::{
+    process::{Command, Stdio},
+    sync::{Arc, Mutex},
+};
 
 use eframe::egui;
 
-use crate::{config::Config, overlay};
+use crate::{config::Config, hold, overlay};
 
-const SIZE: [f32; 2] = [340.0, 680.0];
+const SIZE: [f32; 2] = [340.0, 704.0];
 const PREVIEW_H: f32 = 150.0;
 
 pub fn run() -> eframe::Result {
@@ -23,7 +26,12 @@ pub fn run() -> eframe::Result {
         options,
         Box::new(move |_| {
             let error = ensure_overlay().err();
-            Ok(Box::new(App { cfg, error }))
+            Ok(Box::new(App {
+                cfg,
+                error,
+                captured: Arc::default(),
+                capturing: false,
+            }))
         }),
     )
 }
@@ -48,11 +56,20 @@ fn ensure_overlay() -> Result<(), String> {
 struct App {
     cfg: Config,
     error: Option<String>,
+    /// Filled by the key-capture threads: Some(None) means cancelled.
+    captured: Arc<Mutex<Option<Option<u16>>>>,
+    capturing: bool,
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let before = self.cfg;
+        if let Some(key) = self.captured.lock().ok().and_then(|mut c| c.take()) {
+            self.capturing = false;
+            if let Some(key) = key {
+                self.cfg.zoom_key = key;
+            }
+        }
         let c = &mut self.cfg;
         egui::CentralPanel::default().show(ui, |ui| {
             ui.spacing_mut().slider_width = 150.0;
@@ -113,10 +130,29 @@ impl eframe::App for App {
                     (c.zoom_size as f32 * c.zoom_factor) as u32
                 ));
                 ui.end_row();
+                ui.label("Hold key");
+                let text = if self.capturing {
+                    "Press a key… (Esc cancels)".into()
+                } else {
+                    hold::key_name(c.zoom_key)
+                };
+                if ui.button(text).clicked() && !self.capturing {
+                    let (captured, ctx) = (self.captured.clone(), ui.ctx().clone());
+                    match hold::capture(move |key| {
+                        if let Ok(mut c) = captured.lock() {
+                            *c = Some(key);
+                        }
+                        ctx.request_repaint();
+                    }) {
+                        Ok(()) => self.capturing = true,
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+                ui.end_row();
             });
             ui.label(
                 egui::RichText::new(
-                    "Hold Mouse5 to zoom after `crosshair --hold on`\n(game pre-launch hook; `--hold off` post-launch).\n`crosshair --zoom` toggles it.",
+                    "Hold the key to zoom after `crosshair --hold on`\n(game pre-launch hook; `--hold off` post-launch).\n`crosshair --zoom` toggles it.",
                 )
                 .small()
                 .weak(),

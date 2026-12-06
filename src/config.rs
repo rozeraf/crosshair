@@ -15,6 +15,8 @@ pub struct Config {
     /// Side of the captured center square, in screen pixels.
     pub zoom_size: u32,
     pub zoom_factor: f32,
+    /// evdev key code held to zoom.
+    pub zoom_key: u16,
 }
 
 impl Default for Config {
@@ -32,6 +34,7 @@ impl Default for Config {
             offset_y: 0,
             zoom_size: 150,
             zoom_factor: 3.0,
+            zoom_key: crate::hold::BTN_EXTRA,
         }
     }
 }
@@ -69,6 +72,9 @@ impl Config {
                 ("offset_x", Some(n)) => c.offset_x = n.clamp(-2000, 2000) as i32,
                 ("offset_y", Some(n)) => c.offset_y = n.clamp(-2000, 2000) as i32,
                 ("zoom_size", Some(n)) => c.zoom_size = n.clamp(20, 600) as u32,
+                ("zoom_key", Some(n)) => {
+                    c.zoom_key = n.clamp(1, crate::hold::KEY_MAX.into()) as u16
+                }
                 ("zoom_factor", _) => {
                     if let Ok(f) = v.parse::<f32>() {
                         c.zoom_factor = f.clamp(1.0, 10.0);
@@ -120,7 +126,7 @@ impl Config {
     fn to_text(self) -> String {
         let [r, g, b, a] = self.color;
         format!(
-            "enabled={}\nlength={}\nthickness={}\ngap={}\ndot={}\ndot_size={}\noutline={}\ncolor=#{r:02x}{g:02x}{b:02x}{a:02x}\noffset_x={}\noffset_y={}\nzoom_size={}\nzoom_factor={}\n",
+            "enabled={}\nlength={}\nthickness={}\ngap={}\ndot={}\ndot_size={}\noutline={}\ncolor=#{r:02x}{g:02x}{b:02x}{a:02x}\noffset_x={}\noffset_y={}\nzoom_size={}\nzoom_factor={}\nzoom_key={}\n",
             self.enabled,
             self.length,
             self.thickness,
@@ -132,6 +138,7 @@ impl Config {
             self.offset_y,
             self.zoom_size,
             self.zoom_factor,
+            self.zoom_key,
         )
     }
 }
@@ -149,6 +156,7 @@ mod tests {
             color: [1, 2, 3, 4],
             offset_x: -7,
             zoom_factor: 2.5,
+            zoom_key: 42,
             ..Config::default()
         };
         assert!(Config::parse(&c.to_text()) == c);

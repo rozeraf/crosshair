@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU16, AtomicU32, Ordering},
     },
     time::SystemTime,
 };
@@ -187,7 +187,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
         })
         .map_err(|e| e.error)?;
-    hold::watch(hold_tx);
+    let zoom_key = Arc::new(AtomicU16::new(cfg.zoom_key));
+    hold::watch(hold_tx, zoom_key.clone());
     event_loop
         .handle()
         .insert_source(
@@ -243,6 +244,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
                 state.cfg = cfg;
                 state.zoom_size.store(cfg.zoom_size, Ordering::Relaxed);
+                zoom_key.store(cfg.zoom_key, Ordering::Relaxed);
                 state.apply();
             }
         }
