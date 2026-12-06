@@ -59,15 +59,16 @@ impl ksni::Tray for Tray {
             }
             .into(),
             CheckmarkItem {
-                label: "Show crosshair".into(),
+                label: "Crosshair".into(),
                 checked: Config::load().enabled,
-                activate: Box::new(|_| {
-                    let mut c = Config::load();
-                    c.enabled = !c.enabled;
-                    if let Err(e) = c.save() {
-                        eprintln!("crosshair: failed to save config: {e}");
-                    }
-                }),
+                activate: Box::new(|_| update_config(|c| c.enabled = !c.enabled)),
+                ..Default::default()
+            }
+            .into(),
+            CheckmarkItem {
+                label: "Zoom".into(),
+                checked: Config::load().zoom_enabled,
+                activate: Box::new(|_| update_config(|c| c.zoom_enabled = !c.zoom_enabled)),
                 ..Default::default()
             }
             .into(),
@@ -88,6 +89,14 @@ impl ksni::Tray for Tray {
             }
             .into(),
         ]
+    }
+}
+
+fn update_config(f: impl FnOnce(&mut Config)) {
+    let mut c = Config::load();
+    f(&mut c);
+    if let Err(e) = c.save() {
+        eprintln!("crosshair: failed to save config: {e}");
     }
 }
 

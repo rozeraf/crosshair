@@ -162,6 +162,27 @@ fn key_events(mut file: File, mut f: impl FnMut(u16, i32) -> bool) {
     }
 }
 
+pub enum Access {
+    Ready,
+    /// Devices exist that we may not read.
+    Denied,
+    /// No readable device has the key.
+    Missing,
+}
+
+/// Whether a device with `code` can be read right now.
+pub fn access(code: u16) -> Access {
+    let mut denied = false;
+    let found = devices(&Mutex::default(), &mut denied)
+        .filter_map(|(_, f)| f)
+        .any(|f| has_key(&f, code));
+    match (found, denied) {
+        (true, _) => Access::Ready,
+        (false, true) => Access::Denied,
+        (false, false) => Access::Missing,
+    }
+}
+
 /// Human-readable name for common evdev key codes.
 pub fn key_name(code: u16) -> String {
     const ROWS: [(u16, &str); 4] = [

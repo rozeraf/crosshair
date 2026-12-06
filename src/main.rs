@@ -43,7 +43,9 @@ fn main() {
             println!(
                 "crosshair --zoom     toggle center zoom of the focused window (bind it in niri)"
             );
-            println!("crosshair --hold on|off  enable/disable hold-to-zoom (game pre/post hooks)");
+            println!(
+                "crosshair --hold on|off  game launch hooks for \"Only while a game runs\" zoom"
+            );
             println!("config: {}", config::path().display());
         }
         _ => {

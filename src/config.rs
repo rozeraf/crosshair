@@ -9,13 +9,18 @@ pub struct Config {
     pub dot: bool,
     pub dot_size: u32,
     pub outline: bool,
+    pub outline_width: u32,
+    pub outline_color: [u8; 4],
     pub color: [u8; 4],
     pub offset_x: i32,
     pub offset_y: i32,
     /// Side of the captured center square, in screen pixels.
     pub zoom_size: u32,
     pub zoom_factor: f32,
-    /// evdev key code held to zoom.
+    pub zoom_enabled: bool,
+    /// Hold-to-zoom works only while a game's launch hook has run `crosshair --hold on`.
+    pub zoom_hook_only: bool,
+    /// evdev key code held to zoom; 0 = none.
     pub zoom_key: u16,
 }
 
@@ -29,14 +34,27 @@ impl Default for Config {
             dot: false,
             dot_size: 2,
             outline: true,
+            outline_width: 1,
+            outline_color: [0, 0, 0, 255],
             color: [0, 255, 0, 255],
             offset_x: 0,
             offset_y: 0,
             zoom_size: 150,
             zoom_factor: 3.0,
+            zoom_enabled: true,
+            zoom_hook_only: false,
             zoom_key: crate::hold::BTN_EXTRA,
         }
     }
+}
+
+/// `#rrggbbaa`
+pub fn parse_color(v: &str) -> Option<[u8; 4]> {
+    let hex = v.trim().trim_start_matches('#');
+    (hex.len() == 8)
+        .then(|| u32::from_str_radix(hex, 16).ok())
+        .flatten()
+        .map(u32::to_be_bytes)
 }
 
 pub fn path() -> PathBuf {
@@ -65,6 +83,9 @@ impl Config {
                 ("enabled", _) => c.enabled = b,
                 ("dot", _) => c.dot = b,
                 ("outline", _) => c.outline = b,
+                ("zoom_enabled", _) => c.zoom_enabled = b,
+                ("zoom_hook_only", _) => c.zoom_hook_only = b,
+                ("outline_width", Some(n)) => c.outline_width = n.clamp(1, 10) as u32,
                 ("length", Some(n)) => c.length = n.clamp(0, 500) as u32,
                 ("thickness", Some(n)) => c.thickness = n.clamp(1, 100) as u32,
                 ("gap", Some(n)) => c.gap = n.clamp(0, 500) as u32,
@@ -73,18 +94,15 @@ impl Config {
                 ("offset_y", Some(n)) => c.offset_y = n.clamp(-2000, 2000) as i32,
                 ("zoom_size", Some(n)) => c.zoom_size = n.clamp(20, 600) as u32,
                 ("zoom_key", Some(n)) => {
-                    c.zoom_key = n.clamp(1, crate::hold::KEY_MAX.into()) as u16
+                    c.zoom_key = n.clamp(0, crate::hold::KEY_MAX.into()) as u16
                 }
                 ("zoom_factor", _) => {
                     if let Ok(f) = v.parse::<f32>() {
                         c.zoom_factor = f.clamp(1.0, 10.0);
                     }
                 }
-                ("color", _) => {
-                    if let Ok(rgba) = u32::from_str_radix(v.trim_start_matches('#'), 16) {
-                        c.color = rgba.to_be_bytes();
-                    }
-                }
+                ("color", _) => c.color = parse_color(v).unwrap_or(c.color),
+                ("outline_color", _) => c.outline_color = parse_color(v).unwrap_or(c.outline_color),
                 _ => {}
             }
         }
@@ -124,9 +142,9 @@ impl Config {
     }
 
     fn to_text(self) -> String {
-        let [r, g, b, a] = self.color;
+        let hex = |[r, g, b, a]: [u8; 4]| format!("#{r:02x}{g:02x}{b:02x}{a:02x}");
         format!(
-            "enabled={}\nlength={}\nthickness={}\ngap={}\ndot={}\ndot_size={}\noutline={}\ncolor=#{r:02x}{g:02x}{b:02x}{a:02x}\noffset_x={}\noffset_y={}\nzoom_size={}\nzoom_factor={}\nzoom_key={}\n",
+            "enabled={}\nlength={}\nthickness={}\ngap={}\ndot={}\ndot_size={}\noutline={}\noutline_width={}\noutline_color={}\ncolor={}\noffset_x={}\noffset_y={}\nzoom_enabled={}\nzoom_hook_only={}\nzoom_size={}\nzoom_factor={}\nzoom_key={}\n",
             self.enabled,
             self.length,
             self.thickness,
@@ -134,8 +152,13 @@ impl Config {
             self.dot,
             self.dot_size,
             self.outline,
+            self.outline_width,
+            hex(self.outline_color),
+            hex(self.color),
             self.offset_x,
             self.offset_y,
+            self.zoom_enabled,
+            self.zoom_hook_only,
             self.zoom_size,
             self.zoom_factor,
             self.zoom_key,
@@ -157,6 +180,10 @@ mod tests {
             offset_x: -7,
             zoom_factor: 2.5,
             zoom_key: 42,
+            zoom_enabled: false,
+            zoom_hook_only: true,
+            outline_width: 3,
+            outline_color: [9, 8, 7, 6],
             ..Config::default()
         };
         assert!(Config::parse(&c.to_text()) == c);

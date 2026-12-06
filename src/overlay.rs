@@ -72,6 +72,10 @@ fn hold_path() -> PathBuf {
     runtime_dir().join("crosshair.hold")
 }
 
+pub fn hook_active() -> bool {
+    hold_path().exists()
+}
+
 pub fn set_hold(on: bool) -> io::Result<()> {
     match (on, fs::remove_file(hold_path())) {
         (true, _) => fs::write(hold_path(), ""),
@@ -183,9 +187,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             let channel::Event::Msg(pressed) = event else {
                 return;
             };
-            // Pressing zooms only while enabled; releasing always ends the zoom.
+            // Pressing zooms only while allowed; releasing always ends the zoom.
             let zoomed = state.zoom.is_some();
-            if (pressed && !zoomed && hold_path().exists()) || (!pressed && zoomed) {
+            let c = &state.cfg;
+            let allowed = c.zoom_enabled && (!c.zoom_hook_only || hook_active());
+            if (pressed && !zoomed && allowed) || (!pressed && zoomed) {
                 state.toggle_zoom();
             }
         })
@@ -234,7 +240,8 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         if fs::remove_file(quit_path()).is_ok() {
             break;
         }
-        if fs::remove_file(zoom_path()).is_ok() {
+        if fs::remove_file(zoom_path()).is_ok() && (state.cfg.zoom_enabled || state.zoom.is_some())
+        {
             state.toggle_zoom();
         }
         let now = mtime();
@@ -243,10 +250,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             let cfg = Config::load();
             if cfg != state.cfg {
                 if let Some(tray) = &tray {
-                    // Refresh the "Show crosshair" checkmark.
+                    // Refresh the checkmarks.
                     tray.update(|_| {});
                 }
                 state.cfg = cfg;
+                if !cfg.zoom_enabled && state.zoom.is_some() {
+                    state.toggle_zoom();
+                }
                 state.zoom_size.store(cfg.zoom_size, Ordering::Relaxed);
                 zoom_key.store(cfg.zoom_key, Ordering::Relaxed);
                 state.apply();
@@ -260,7 +270,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
 /// Logical surface size: big enough for the crosshair, or the zoom circle of diameter
 /// `zoom` around it, plus its offset from the center.
 fn surface_size(c: &Config, zoom: u32) -> (u32, u32) {
-    let ext = (c.gap + c.length).max(c.dot_size).max(c.thickness) + 2;
+    let ext = (c.gap + c.length).max(c.dot_size).max(c.thickness) + c.outline_width + 1;
     let ext = ext.max(zoom.div_ceil(2) + 1);
     (
         2 * (ext + c.offset_x.unsigned_abs()),
@@ -407,7 +417,10 @@ impl State {
             let [r, gr, b, a] = c.color;
             let pm = |v: u8| (v as u32 * a as u32 / 255) as u8;
             let fill = [pm(b), pm(gr), pm(r), a];
-            let black = [0, 0, 0, a];
+            let [r, gr, b, a] = c.outline_color;
+            let pm = |v: u8| (v as u32 * a as u32 / 255) as u8;
+            let outline = [pm(b), pm(gr), pm(r), a];
+            let o = c.outline_width as i32 * s;
             let mut put = |(x0, y0, x1, y1): (i32, i32, i32, i32), px: [u8; 4]| {
                 for y in y0.max(0)..y1.min(h) {
                     for x in x0.max(0)..x1.min(w) {
@@ -418,7 +431,7 @@ impl State {
             };
             if c.outline {
                 for &(x0, y0, x1, y1) in &rects {
-                    put((x0 - s, y0 - s, x1 + s, y1 + s), black);
+                    put((x0 - o, y0 - o, x1 + o, y1 + o), outline);
                 }
             }
             for &rect in &rects {
