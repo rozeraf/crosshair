@@ -214,6 +214,7 @@ fn stream_frames(
     let size = size.clone();
     let tx = tx.clone();
     let (window_w, delta) = (target.size.0, target.delta);
+    let mut maps = Maps::default();
     let _listener = stream
         .add_local_listener_with_user_data(VideoInfoRaw::default())
         .state_changed({
@@ -261,7 +262,7 @@ fn stream_frames(
             };
             let raw = *d.as_raw();
             let frame = if d.type_() == DataType::DmaBuf {
-                read_dmabuf(raw.fd as i32, |src| crop.apply(src)).flatten()
+                maps.read(raw.fd as i32, |src| crop.apply(src)).flatten()
             } else {
                 d.data().and_then(|src| crop.apply(src))
             };
@@ -412,33 +413,58 @@ const DMA_BUF_SYNC_READ: u64 = 1;
 const DMA_BUF_SYNC_START: u64 = 0;
 const DMA_BUF_SYNC_END: u64 = 4;
 
-/// Maps a LINEAR DMA-BUF read-only for the duration of `f`.
-fn read_dmabuf<R>(fd: i32, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
-    // SAFETY: PipeWire keeps the fd open while the buffer is dequeued; the mapping is
-    // read-only, sized by the kernel (niri reports maxsize=1 for DMA-BUFs), and
-    // unmapped before returning.
-    unsafe {
-        let len = usize::try_from(libc::lseek(fd, 0, libc::SEEK_END)).ok()?;
-        if len == 0 {
-            return None;
+/// Read-only mappings of the stream's LINEAR DMA-BUFs, by inode. PipeWire cycles through
+/// a few buffers; keeping them mapped saves re-faulting every page on every frame.
+#[derive(Default)]
+struct Maps(HashMap<u64, (usize, usize)>);
+
+impl Maps {
+    fn read<R>(&mut self, fd: i32, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        // SAFETY: PipeWire keeps the fd open while the buffer is dequeued. Mappings are
+        // read-only, sized by the kernel (niri reports maxsize=1 for DMA-BUFs), keep the
+        // buffer alive on their own, and are unmapped only in Drop.
+        unsafe {
+            let mut st: libc::stat = std::mem::zeroed();
+            if libc::fstat(fd, &mut st) != 0 {
+                return None;
+            }
+            let (ptr, len) = match self.0.get(&st.st_ino) {
+                Some(&m) => m,
+                None => {
+                    let len = usize::try_from(libc::lseek(fd, 0, libc::SEEK_END)).ok()?;
+                    if len == 0 {
+                        return None;
+                    }
+                    let ptr = libc::mmap(
+                        std::ptr::null_mut(),
+                        len,
+                        libc::PROT_READ,
+                        libc::MAP_SHARED,
+                        fd,
+                        0,
+                    );
+                    if ptr == libc::MAP_FAILED {
+                        return None;
+                    }
+                    self.0.insert(st.st_ino, (ptr as usize, len));
+                    (ptr as usize, len)
+                }
+            };
+            let sync = |flags: u64| libc::ioctl(fd, DMA_BUF_IOCTL_SYNC as _, &flags);
+            sync(DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+            let result = f(std::slice::from_raw_parts(ptr as *const u8, len));
+            sync(DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+            Some(result)
         }
-        let ptr = libc::mmap(
-            std::ptr::null_mut(),
-            len,
-            libc::PROT_READ,
-            libc::MAP_SHARED,
-            fd,
-            0,
-        );
-        if ptr == libc::MAP_FAILED {
-            return None;
+    }
+}
+
+impl Drop for Maps {
+    fn drop(&mut self) {
+        for &(ptr, len) in self.0.values() {
+            // SAFETY: each entry is a live mapping created in `read`.
+            unsafe { libc::munmap(ptr as *mut libc::c_void, len) };
         }
-        let sync = |flags: u64| libc::ioctl(fd, DMA_BUF_IOCTL_SYNC as _, &flags);
-        sync(DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
-        let result = f(std::slice::from_raw_parts(ptr as *const u8, len));
-        sync(DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
-        libc::munmap(ptr, len);
-        Some(result)
     }
 }
 
