@@ -383,7 +383,7 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str) {
 }
 
 /// Same rectangles as the overlay, 1 point = 1 logical pixel.
-fn preview(ui: &mut egui::Ui, c: &Config, background: &mut Background, show_zoom: bool) {
+fn preview(ui: &mut egui::Ui, c: &Config, background: &mut Background, zoom_hovered: bool) {
     let size = egui::vec2(ui.available_width(), PREVIEW_H);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter_at(rect);
@@ -426,15 +426,21 @@ fn preview(ui: &mut egui::Ui, c: &Config, background: &mut Background, show_zoom
         )
         .expand(grow)
     };
-    if show_zoom {
+    // Zoom area: faint whenever zoom is on, highlighted while its settings are hovered.
+    if c.zoom_enabled {
         let at = center + egui::vec2(c.offset_x as f32, c.offset_y as f32);
-        painter.circle_stroke(at, c.zoom_size as f32 / 2.0, egui::Stroke::new(1.5, WARN));
+        let color = if zoom_hovered {
+            WARN
+        } else {
+            WARN.gamma_multiply(0.35)
+        };
+        painter.circle_stroke(at, c.zoom_size as f32 / 2.0, egui::Stroke::new(1.5, color));
         painter.text(
             at + egui::vec2(0.0, c.zoom_size as f32 / 2.0 - 4.0),
             egui::Align2::CENTER_BOTTOM,
             "zoom area",
             egui::FontId::proportional(12.0),
-            WARN,
+            color,
         );
     }
     // A hidden crosshair is drawn faint so the preview never looks like "on".
