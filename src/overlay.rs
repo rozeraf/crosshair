@@ -64,6 +64,19 @@ fn zoom_path() -> PathBuf {
     runtime_dir().join("crosshair.zoom")
 }
 
+/// Exists while hold-to-zoom is on (between a game's pre- and post-launch hooks).
+fn hold_path() -> PathBuf {
+    runtime_dir().join("crosshair.hold")
+}
+
+pub fn set_hold(on: bool) -> io::Result<()> {
+    match (on, fs::remove_file(hold_path())) {
+        (true, _) => fs::write(hold_path(), ""),
+        (false, Err(e)) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        (false, _) => Ok(()),
+    }
+}
+
 /// Ask a running overlay to exit; it polls for this file in its main loop.
 pub fn request_quit() -> std::io::Result<()> {
     fs::write(quit_path(), "")
@@ -164,9 +177,12 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     event_loop
         .handle()
         .insert_source(hold_rx, |event, _, state: &mut State| {
-            if let channel::Event::Msg(pressed) = event
-                && pressed != state.zoom.is_some()
-            {
+            let channel::Event::Msg(pressed) = event else {
+                return;
+            };
+            // Pressing zooms only while enabled; releasing always ends the zoom.
+            let zoomed = state.zoom.is_some();
+            if (pressed && !zoomed && hold_path().exists()) || (!pressed && zoomed) {
                 state.toggle_zoom();
             }
         })

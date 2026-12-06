@@ -23,11 +23,28 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        Some("--hold") => {
+            let on = match std::env::args().nth(2).as_deref() {
+                Some("on") => true,
+                Some("off") => false,
+                _ => {
+                    eprintln!("usage: crosshair --hold on|off");
+                    std::process::exit(2);
+                }
+            };
+            if let Err(e) = overlay::set_hold(on) {
+                eprintln!("crosshair: {e}");
+                std::process::exit(1);
+            }
+        }
         Some("-h" | "--help") => {
             println!("crosshair            open settings window (starts overlay if needed)");
             println!("crosshair --overlay  run only the overlay (for compositor autostart)");
             println!(
                 "crosshair --zoom     toggle center zoom of the focused window (bind it in niri)"
+            );
+            println!(
+                "crosshair --hold on|off  enable/disable hold-Mouse5-to-zoom (game pre/post hooks)"
             );
             println!("config: {}", config::path().display());
         }
