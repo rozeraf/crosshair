@@ -1,14 +1,22 @@
 use std::{
     process::{Command, Stdio},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
-use eframe::egui;
+use eframe::egui::{self, Color32, RichText};
 
-use crate::{config::Config, hold, overlay};
+use crate::{
+    config::Config,
+    hold::{self, Access},
+    overlay,
+};
 
-const SIZE: [f32; 2] = [340.0, 704.0];
+const SIZE: [f32; 2] = [360.0, 784.0];
 const PREVIEW_H: f32 = 150.0;
+const OK: Color32 = Color32::from_rgb(90, 200, 120);
+const WARN: Color32 = Color32::from_rgb(230, 180, 60);
+const BAD: Color32 = Color32::from_rgb(235, 90, 80);
 
 pub fn run() -> eframe::Result {
     let cfg = Config::load();
@@ -28,9 +36,13 @@ pub fn run() -> eframe::Result {
             let error = ensure_overlay().err();
             Ok(Box::new(App {
                 cfg,
+                original: cfg,
                 error,
                 captured: Arc::default(),
                 capturing: false,
+                background: Background::Dark,
+                zoom_hovered: false,
+                access: None,
             }))
         }),
     )
@@ -53,12 +65,26 @@ fn ensure_overlay() -> Result<(), String> {
         .map_err(|e| format!("failed to start overlay: {e}"))
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Background {
+    Dark,
+    Light,
+    Busy,
+}
+
 struct App {
     cfg: Config,
+    /// Settings when the window opened, for Cancel.
+    original: Config,
     error: Option<String>,
     /// Filled by the key-capture threads: Some(None) means cancelled.
     captured: Arc<Mutex<Option<Option<u16>>>>,
     capturing: bool,
+    background: Background,
+    /// Pointer over the Zoom section last frame: the preview then shows the zoom area.
+    zoom_hovered: bool,
+    /// Last device access check (it opens every input device, so not every frame).
+    access: Option<(Instant, u16, Access)>,
 }
 
 impl eframe::App for App {
@@ -70,117 +96,179 @@ impl eframe::App for App {
                 self.cfg.zoom_key = key;
             }
         }
-        let c = &mut self.cfg;
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.spacing_mut().slider_width = 150.0;
-            ui.horizontal(|ui| {
-                toggle(ui, &mut c.enabled);
-                ui.strong("Show crosshair");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Reset").clicked() {
-                        *c = Config {
-                            enabled: c.enabled,
-                            ..Config::default()
-                        };
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            preview(ui, c);
-            ui.add_space(8.0);
+        let key = self.cfg.zoom_key;
+        if self
+            .access
+            .as_ref()
+            .is_none_or(|(t, k, _)| *k != key || t.elapsed() > Duration::from_secs(2))
+        {
+            self.access = Some((Instant::now(), key, hold::access(key)));
+        }
+        // Device access and the launch hook change outside this window.
+        ui.ctx().request_repaint_after(Duration::from_secs(2));
 
-            section(ui, "Shape", |ui| {
-                row(ui, "Length", egui::Slider::new(&mut c.length, 0..=100));
-                row(ui, "Thickness", egui::Slider::new(&mut c.thickness, 1..=20));
-                row(ui, "Gap", egui::Slider::new(&mut c.gap, 0..=50));
-                ui.checkbox(&mut c.dot, "Center dot");
-                ui.add_enabled(c.dot, egui::Slider::new(&mut c.dot_size, 1..=20));
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.spacing_mut().slider_width = 140.0;
+            let c = &mut self.cfg;
+            ui.horizontal(|ui| {
+                toggle(ui, &mut c.enabled, "Crosshair");
+                ui.add_space(24.0);
+                toggle(ui, &mut c.zoom_enabled, "Zoom");
+            });
+            ui.add_space(8.0);
+            preview(ui, c, &mut self.background, self.zoom_hovered);
+            ui.add_space(4.0);
+
+            section(ui, "Shape", true, |ui| {
+                row(
+                    ui,
+                    "Length",
+                    egui::Slider::new(&mut c.length, 0..=100).suffix(" px"),
+                );
+                row(
+                    ui,
+                    "Thickness",
+                    egui::Slider::new(&mut c.thickness, 1..=20).suffix(" px"),
+                );
+                row(
+                    ui,
+                    "Gap",
+                    egui::Slider::new(&mut c.gap, 0..=50).suffix(" px"),
+                );
+                ui.label("Center dot");
+                ui.checkbox(&mut c.dot, "");
+                ui.end_row();
+                ui.add_enabled(c.dot, egui::Label::new("Dot size"));
+                ui.add_enabled(
+                    c.dot,
+                    egui::Slider::new(&mut c.dot_size, 1..=20).suffix(" px"),
+                );
                 ui.end_row();
             });
-            section(ui, "Look", |ui| {
-                ui.label("Color");
-                ui.color_edit_button_srgba_unmultiplied(&mut c.color);
-                ui.end_row();
+            section(ui, "Look", true, |ui| {
+                color_row(ui, "Color", &mut c.color, true);
                 ui.label("Outline");
                 ui.checkbox(&mut c.outline, "");
                 ui.end_row();
+                ui.add_enabled(c.outline, egui::Label::new("Outline width"));
+                ui.add_enabled(
+                    c.outline,
+                    egui::Slider::new(&mut c.outline_width, 1..=5).suffix(" px"),
+                );
+                ui.end_row();
+                color_row(ui, "Outline color", &mut c.outline_color, c.outline);
             });
-            section(ui, "Position", |ui| {
+            section(ui, "Position", true, |ui| {
+                offset_row(ui, "Offset X", &mut c.offset_x);
+                offset_row(ui, "Offset Y", &mut c.offset_y);
+            });
+            let zoom = section(ui, "Zoom", c.zoom_enabled, |ui| {
+                ui.label("Hold key");
+                ui.horizontal(|ui| {
+                    let text = if self.capturing {
+                        "Press a key… (Esc cancels)".into()
+                    } else if c.zoom_key == 0 {
+                        "Not set — click to set".into()
+                    } else {
+                        hold::key_name(c.zoom_key)
+                    };
+                    let set = ui
+                        .button(text)
+                        .on_hover_text("Click, then press a key or mouse button");
+                    if set.clicked() && !self.capturing {
+                        let (captured, ctx) = (self.captured.clone(), ui.ctx().clone());
+                        match hold::capture(move |key| {
+                            if let Ok(mut c) = captured.lock() {
+                                *c = Some(key);
+                            }
+                            ctx.request_repaint();
+                        }) {
+                            Ok(()) => self.capturing = true,
+                            Err(e) => self.error = Some(e),
+                        }
+                    }
+                    if c.zoom_key != 0 && ui.small_button("Clear").clicked() {
+                        c.zoom_key = 0;
+                    }
+                });
+                ui.end_row();
                 row(
                     ui,
-                    "Offset X",
-                    egui::Slider::new(&mut c.offset_x, -200..=200),
+                    "Area",
+                    egui::Slider::new(&mut c.zoom_size, 50..=400).suffix(" px"),
                 );
-                row(
-                    ui,
-                    "Offset Y",
-                    egui::Slider::new(&mut c.offset_y, -200..=200),
-                );
-            });
-            section(ui, "Zoom", |ui| {
-                row(ui, "Area", egui::Slider::new(&mut c.zoom_size, 50..=400));
                 row(
                     ui,
                     "Magnify",
-                    egui::Slider::new(&mut c.zoom_factor, 1.5..=8.0).step_by(0.5),
+                    egui::Slider::new(&mut c.zoom_factor, 1.5..=8.0)
+                        .step_by(0.5)
+                        .fixed_decimals(1)
+                        .suffix("×"),
                 );
-                ui.label("Circle");
-                ui.label(format!(
-                    "{} px on screen",
+                ui.label("");
+                ui.weak(format!(
+                    "Circle on screen: {} px",
                     (c.zoom_size as f32 * c.zoom_factor) as u32
                 ));
                 ui.end_row();
-                ui.label("Hold key");
-                let text = if self.capturing {
-                    "Press a key… (Esc cancels)".into()
-                } else {
-                    hold::key_name(c.zoom_key)
-                };
-                if ui.button(text).clicked() && !self.capturing {
-                    let (captured, ctx) = (self.captured.clone(), ui.ctx().clone());
-                    match hold::capture(move |key| {
-                        if let Ok(mut c) = captured.lock() {
-                            *c = Some(key);
-                        }
-                        ctx.request_repaint();
-                    }) {
-                        Ok(()) => self.capturing = true,
-                        Err(e) => self.error = Some(e),
-                    }
-                }
+                ui.label("Only in games");
+                ui.checkbox(&mut c.zoom_hook_only, "")
+                    .on_hover_text(HOOK_HELP);
                 ui.end_row();
             });
-            ui.label(
-                egui::RichText::new(
-                    "Hold the key to zoom after `crosshair --hold on`\n(game pre-launch hook; `--hold off` post-launch).\n`crosshair --zoom` toggles it.",
-                )
-                .small()
-                .weak(),
-            );
+            self.zoom_hovered = ui.rect_contains_pointer(zoom) && c.zoom_enabled;
+            if c.zoom_enabled {
+                let (color, text) = zoom_status(c, self.access.as_ref().map(|a| &a.2));
+                ui.colored_label(color, text).on_hover_text(HOOK_HELP);
+            }
 
             if let Some(e) = &self.error {
-                ui.colored_label(egui::Color32::RED, e);
+                ui.colored_label(BAD, e);
             }
-            // Settings are saved on every change, so Done only closes the window.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("  Done  ").clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Reset to defaults")
+                    .on_hover_text("Cancel undoes this")
+                    .clicked()
+                {
+                    *c = Config {
+                        enabled: c.enabled,
+                        zoom_enabled: c.zoom_enabled,
+                        ..Config::default()
+                    };
                 }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Settings apply live, so Done just closes; Cancel restores the old ones.
+                    if ui.button("  Done  ").clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    if ui
+                        .button("Cancel")
+                        .on_hover_text("Restore the settings from when this window opened")
+                        .clicked()
+                    {
+                        *c = self.original;
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
             });
         });
         if self.cfg != before {
             if let Err(e) = self.cfg.save() {
                 self.error = Some(format!("failed to save config: {e}"));
             }
-            if self.cfg.enabled && !before.enabled {
+            let on = |c: &Config| c.enabled || c.zoom_enabled;
+            if on(&self.cfg) && !on(&before) {
                 self.error = ensure_overlay().err();
             }
         }
     }
 
-    // Closing with the crosshair off quits entirely instead of staying in the tray.
+    // Closing with everything off quits entirely instead of staying in the tray.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if !self.cfg.enabled
+            && !self.cfg.zoom_enabled
             && overlay::is_running()
             && let Err(e) = overlay::request_quit()
         {
@@ -189,17 +277,48 @@ impl eframe::App for App {
     }
 }
 
-fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
-    ui.label(egui::RichText::new(title).small().weak());
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_width(ui.available_width());
+const HOOK_HELP: &str = "With \"Only in games\", the hold key works only between a game's \
+launch hooks. Add to the game's pre-launch command:\n    crosshair --hold on\n\
+and to its post-launch command:\n    crosshair --hold off\n\
+Reading the key needs access to the input device: install \
+assets/70-crosshair-mouse.rules (mice) or join the input group (keyboards).";
+
+/// What the hold key will actually do right now, in plain words.
+fn zoom_status(c: &Config, access: Option<&Access>) -> (Color32, String) {
+    let key = hold::key_name(c.zoom_key);
+    match access {
+        _ if c.zoom_key == 0 => (WARN, "No hold key set".into()),
+        Some(Access::Denied) => (
+            BAD,
+            format!("Can't read the device with {key}: no permission (hover for help)"),
+        ),
+        Some(Access::Missing) => (WARN, format!("No connected device has {key}")),
+        _ if c.zoom_hook_only && !overlay::hook_active() => (
+            WARN,
+            "Waiting for a game's launch hook (hover for help)".into(),
+        ),
+        _ => (OK, format!("Ready: hold {key} to zoom")),
+    }
+}
+
+/// Bold heading and a two-column grid; returns the section's area.
+fn section(
+    ui: &mut egui::Ui,
+    title: &str,
+    enabled: bool,
+    body: impl FnOnce(&mut egui::Ui),
+) -> egui::Rect {
+    ui.add_space(6.0);
+    let top = ui.cursor().top();
+    ui.label(RichText::new(title).strong().size(15.0));
+    ui.add_enabled_ui(enabled, |ui| {
         egui::Grid::new(title)
             .num_columns(2)
             .spacing([12.0, 6.0])
-            .min_col_width(84.0)
+            .min_col_width(96.0)
             .show(ui, body);
     });
-    ui.add_space(4.0);
+    egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top())
 }
 
 fn row(ui: &mut egui::Ui, label: &str, slider: egui::Slider) {
@@ -208,8 +327,38 @@ fn row(ui: &mut egui::Ui, label: &str, slider: egui::Slider) {
     ui.end_row();
 }
 
-fn toggle(ui: &mut egui::Ui, on: &mut bool) {
-    let size = egui::vec2(36.0, 20.0);
+/// Slider for the coarse move plus ± buttons for single pixels.
+fn offset_row(ui: &mut egui::Ui, label: &str, v: &mut i32) {
+    ui.label(label);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().slider_width = 96.0;
+        if ui.small_button("−").clicked() {
+            *v -= 1;
+        }
+        ui.add(egui::Slider::new(v, -200..=200).suffix(" px"));
+        if ui.small_button("+").clicked() {
+            *v += 1;
+        }
+        *v = (*v).clamp(-200, 200);
+    });
+    ui.end_row();
+}
+
+fn color_row(ui: &mut egui::Ui, label: &str, color: &mut [u8; 4], enabled: bool) {
+    ui.add_enabled(enabled, egui::Label::new(label));
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.horizontal(|ui| {
+            ui.color_edit_button_srgba_unmultiplied(color)
+                .on_hover_text("Click to pick a color");
+            let [r, g, b, a] = *color;
+            ui.monospace(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"));
+        });
+    });
+    ui.end_row();
+}
+
+fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str) {
+    let size = egui::vec2(44.0, 24.0);
     let (rect, mut resp) = ui.allocate_exact_size(size, egui::Sense::click());
     if resp.clicked() {
         *on = !*on;
@@ -225,14 +374,50 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool) {
         r - 3.0,
         visuals.fg_stroke.color,
     );
+    let state = if *on { "on" } else { "off" };
+    ui.label(
+        RichText::new(format!("{label}: {state}"))
+            .strong()
+            .size(15.0),
+    );
 }
 
 /// Same rectangles as the overlay, 1 point = 1 logical pixel.
-fn preview(ui: &mut egui::Ui, c: &Config) {
+fn preview(ui: &mut egui::Ui, c: &Config, background: &mut Background, show_zoom: bool) {
     let size = egui::vec2(ui.available_width(), PREVIEW_H);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 6.0, egui::Color32::from_gray(40));
+    match background {
+        Background::Dark => {
+            painter.rect_filled(rect, 6.0, Color32::from_gray(40));
+        }
+        Background::Light => {
+            painter.rect_filled(rect, 6.0, Color32::from_rgb(205, 220, 235));
+        }
+        Background::Busy => {
+            // Deterministic patchwork of greens, browns and sky, like a game scene.
+            const TILE: f32 = 10.0;
+            let palette = [
+                (70, 110, 60),
+                (140, 120, 90),
+                (200, 210, 225),
+                (40, 60, 40),
+                (230, 230, 220),
+                (100, 90, 70),
+            ];
+            for ty in 0..(rect.height() / TILE).ceil() as u32 {
+                for tx in 0..(rect.width() / TILE).ceil() as u32 {
+                    let (r, g, b) = palette[((tx * 7 + ty * 13 + tx * ty) % 6) as usize];
+                    let min = rect.min + egui::vec2(tx as f32 * TILE, ty as f32 * TILE);
+                    painter.rect_filled(
+                        egui::Rect::from_min_size(min, egui::vec2(TILE, TILE)),
+                        0.0,
+                        Color32::from_rgb(r, g, b),
+                    );
+                }
+            }
+        }
+    }
     let center = rect.center();
     let to_rect = |(x0, y0, x1, y1): (i32, i32, i32, i32), grow: f32| {
         egui::Rect::from_min_max(
@@ -241,30 +426,87 @@ fn preview(ui: &mut egui::Ui, c: &Config) {
         )
         .expand(grow)
     };
-    // Faint ring: the area that gets magnified, at the same 1:1 scale.
-    painter.circle_stroke(
-        center + egui::vec2(c.offset_x as f32, c.offset_y as f32),
-        c.zoom_size as f32 / 2.0,
-        egui::Stroke::new(1.0, egui::Color32::from_gray(70)),
-    );
+    if show_zoom {
+        let at = center + egui::vec2(c.offset_x as f32, c.offset_y as f32);
+        painter.circle_stroke(at, c.zoom_size as f32 / 2.0, egui::Stroke::new(1.5, WARN));
+        painter.text(
+            at + egui::vec2(0.0, c.zoom_size as f32 / 2.0 - 4.0),
+            egui::Align2::CENTER_BOTTOM,
+            "zoom area",
+            egui::FontId::proportional(12.0),
+            WARN,
+        );
+    }
+    // A hidden crosshair is drawn faint so the preview never looks like "on".
+    let fade = |col: Color32| {
+        if c.enabled {
+            col
+        } else {
+            col.gamma_multiply(0.3)
+        }
+    };
     let rects = c.rects(c.offset_x, c.offset_y, 1);
-    let [r, g, b, a] = c.color;
     if c.outline {
+        let [r, g, b, a] = c.outline_color;
+        let col = fade(Color32::from_rgba_unmultiplied(r, g, b, a));
         for &q in &rects {
-            painter.rect_filled(to_rect(q, 1.0), 0.0, egui::Color32::from_black_alpha(a));
+            painter.rect_filled(to_rect(q, c.outline_width as f32), 0.0, col);
         }
     }
-    let color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+    let [r, g, b, a] = c.color;
+    let color = fade(Color32::from_rgba_unmultiplied(r, g, b, a));
     for &q in &rects {
         painter.rect_filled(to_rect(q, 0.0), 0.0, color);
     }
+    let label = |pos: egui::Pos2, align: egui::Align2, text: &str, color: Color32| {
+        let galley = painter.layout_no_wrap(text.into(), egui::FontId::proportional(13.0), color);
+        let r = align.anchor_size(pos, galley.size()).expand(3.0);
+        painter.rect_filled(r, 3.0, Color32::from_black_alpha(170));
+        painter.galley(r.min + egui::vec2(3.0, 3.0), galley, color);
+    };
     if !c.enabled {
-        painter.text(
-            rect.left_bottom() + egui::vec2(8.0, -8.0),
-            egui::Align2::LEFT_BOTTOM,
-            "hidden",
-            egui::FontId::proportional(12.0),
-            egui::Color32::GRAY,
+        label(
+            rect.center_top() + egui::vec2(0.0, 8.0),
+            egui::Align2::CENTER_TOP,
+            "Crosshair is off: hidden in game",
+            Color32::WHITE,
         );
+    }
+    label(
+        rect.left_bottom() + egui::vec2(8.0, -8.0),
+        egui::Align2::LEFT_BOTTOM,
+        "1:1",
+        Color32::LIGHT_GRAY,
+    );
+    // Background switcher, to check readability on light and busy scenes.
+    let mut x = rect.right() - 8.0;
+    for (bg, name) in [
+        (Background::Busy, "Busy"),
+        (Background::Light, "Light"),
+        (Background::Dark, "Dark"),
+    ] {
+        let galley = painter.layout_no_wrap(
+            name.into(),
+            egui::FontId::proportional(12.0),
+            Color32::WHITE,
+        );
+        let r = egui::Rect::from_min_max(
+            egui::pos2(x - galley.size().x - 10.0, rect.bottom() - 26.0),
+            egui::pos2(x, rect.bottom() - 6.0),
+        );
+        let resp = ui.interact(r, ui.make_persistent_id(name), egui::Sense::click());
+        if resp.clicked() {
+            *background = bg;
+        }
+        let fill = if *background == bg {
+            Color32::from_rgb(60, 110, 170)
+        } else if resp.hovered() {
+            Color32::from_gray(90)
+        } else {
+            Color32::from_black_alpha(170)
+        };
+        painter.rect_filled(r, 4.0, fill);
+        painter.galley(r.center() - galley.size() / 2.0, galley, Color32::WHITE);
+        x = r.left() - 4.0;
     }
 }
