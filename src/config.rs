@@ -18,7 +18,7 @@ pub struct Config {
     pub zoom_size: u32,
     pub zoom_factor: f32,
     pub zoom_enabled: bool,
-    /// Hold-to-zoom works only while a game's launch hook has run `crosshair --hold on`.
+    /// Hold-to-zoom works only while a game's launch hook has run `crosshair --game on`.
     pub zoom_hook_only: bool,
     /// evdev key code held to zoom; 0 = none.
     pub zoom_key: u16,

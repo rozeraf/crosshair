@@ -5,6 +5,7 @@ use std::{
     io::{self, Read},
     os::{fd::FromRawFd, unix::ffi::OsStrExt},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{
         Arc,
         atomic::{AtomicU16, AtomicU32, Ordering},
@@ -92,6 +93,48 @@ pub fn request_quit() -> std::io::Result<()> {
 /// Ask a running overlay to toggle the center zoom (same polling as quit).
 pub fn request_zoom_toggle() -> std::io::Result<()> {
     fs::write(zoom_path(), "")
+}
+
+/// Starts the overlay in the background unless it runs already. Goes through systemd-run
+/// when available so the overlay is not in the caller's process tree: game launchers
+/// (Steam's reaper, for one) kill whatever a game left behind when it exits.
+pub fn spawn() -> Result<(), String> {
+    if is_running() {
+        return Ok(());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut run = Command::new("systemd-run");
+    run.args(["--user", "--quiet", "--collect"]);
+    for var in [
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        "XDG_CONFIG_HOME",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "NIRI_SOCKET",
+    ] {
+        if std::env::var_os(var).is_some() {
+            // NAME alone copies the value from our environment.
+            run.arg(format!("--setenv={var}"));
+        }
+    }
+    let quiet = |c: &mut Command| {
+        c.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+    };
+    quiet(run.arg(&exe).arg("--overlay"));
+    if run.status().is_ok_and(|s| s.success()) {
+        return Ok(());
+    }
+    use std::os::unix::process::CommandExt;
+    let mut direct = Command::new(exe);
+    quiet(direct.arg("--overlay"));
+    direct
+        // Own process group: the overlay outlives the caller and its terminal.
+        .process_group(0)
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("failed to start overlay: {e}"))
 }
 
 pub fn is_running() -> bool {

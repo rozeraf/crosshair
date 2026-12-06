@@ -23,16 +23,20 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Some("--hold") => {
+        Some("--game") => {
             let on = match std::env::args().nth(2).as_deref() {
                 Some("on") => true,
                 Some("off") => false,
                 _ => {
-                    eprintln!("usage: crosshair --hold on|off");
+                    eprintln!("usage: crosshair --game on|off");
                     std::process::exit(2);
                 }
             };
             if let Err(e) = overlay::set_hold(on) {
+                eprintln!("crosshair: {e}");
+                std::process::exit(1);
+            }
+            if on && let Err(e) = overlay::spawn() {
                 eprintln!("crosshair: {e}");
                 std::process::exit(1);
             }
@@ -44,7 +48,7 @@ fn main() {
                 "crosshair --zoom     toggle center zoom of the focused window (bind it in niri)"
             );
             println!(
-                "crosshair --hold on|off  game launch hooks for \"Only while a game runs\" zoom"
+                "crosshair --game on|off  game launch hooks: start overlay, allow \"Only in games\" zoom"
             );
             println!("config: {}", config::path().display());
         }

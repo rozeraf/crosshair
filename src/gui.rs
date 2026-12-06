@@ -1,5 +1,4 @@
 use std::{
-    process::{Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -33,7 +32,7 @@ pub fn run() -> eframe::Result {
         "crosshair",
         options,
         Box::new(move |_| {
-            let error = ensure_overlay().err();
+            let error = overlay::spawn().err();
             Ok(Box::new(App {
                 cfg,
                 original: cfg,
@@ -46,23 +45,6 @@ pub fn run() -> eframe::Result {
             }))
         }),
     )
-}
-
-fn ensure_overlay() -> Result<(), String> {
-    if overlay::is_running() {
-        return Ok(());
-    }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    use std::os::unix::process::CommandExt;
-    Command::new(exe)
-        .arg("--overlay")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        // Own process group: the overlay outlives this window and its terminal.
-        .process_group(0)
-        .spawn()
-        .map(drop)
-        .map_err(|e| format!("failed to start overlay: {e}"))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -260,7 +242,7 @@ impl eframe::App for App {
             }
             let on = |c: &Config| c.enabled || c.zoom_enabled;
             if on(&self.cfg) && !on(&before) {
-                self.error = ensure_overlay().err();
+                self.error = overlay::spawn().err();
             }
         }
     }
@@ -278,8 +260,8 @@ impl eframe::App for App {
 }
 
 const HOOK_HELP: &str = "With \"Only in games\", the hold key works only between a game's \
-launch hooks. Add to the game's pre-launch command:\n    crosshair --hold on\n\
-and to its post-launch command:\n    crosshair --hold off\n\
+launch hooks (use the full path to crosshair). Pre-launch:\n    crosshair --game on\n\
+(also starts the overlay if needed). Post-launch:\n    crosshair --game off\n\
 Reading the key needs access to the input device: install \
 assets/70-crosshair-mouse.rules (mice) or join the input group (keyboards).";
 
