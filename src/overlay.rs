@@ -36,7 +36,10 @@ use smithay_client_toolkit::{
             LayerSurfaceConfigure,
         },
     },
-    shm::{Shm, ShmHandler, slot::SlotPool},
+    shm::{
+        Shm, ShmHandler,
+        slot::{Buffer, SlotPool},
+    },
 };
 
 use crate::{
@@ -206,6 +209,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         outputs: OutputState::new(&globals, &qh),
         shm,
         pool,
+        buffers: Vec::new(),
         layer,
         cfg,
         size: (w, h),
@@ -275,6 +279,8 @@ struct State {
     outputs: OutputState,
     shm: Shm,
     pool: SlotPool,
+    /// Buffers of the current size, reused once the compositor releases them.
+    buffers: Vec<Buffer>,
     layer: LayerSurface,
     cfg: Config,
     size: (u32, u32),
@@ -359,11 +365,29 @@ impl State {
         let s = self.scale.max(1);
         let w = self.size.0 as i32 * s;
         let h = self.size.1 as i32 * s;
-        let Ok((buffer, canvas)) = self
-            .pool
-            .create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
-        else {
-            eprintln!("crosshair overlay: failed to allocate buffer");
+        // A new wl_buffer every frame would make the compositor set up a new texture each
+        // time instead of updating an existing one.
+        self.buffers
+            .retain(|b| b.height() == h && b.stride() == w * 4);
+        let free = (self.buffers.iter()).position(|b| b.canvas(&mut self.pool).is_some());
+        let i = match free {
+            Some(i) => i,
+            None => match self
+                .pool
+                .create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)
+            {
+                Ok((buffer, _)) => {
+                    self.buffers.push(buffer);
+                    self.buffers.len() - 1
+                }
+                Err(e) => {
+                    eprintln!("crosshair overlay: failed to allocate buffer: {e}");
+                    return;
+                }
+            },
+        };
+        let buffer = &self.buffers[i];
+        let Some(canvas) = buffer.canvas(&mut self.pool) else {
             return;
         };
         canvas.fill(0);
