@@ -18,8 +18,8 @@ pub struct Config {
     pub zoom_size: u32,
     pub zoom_factor: f32,
     pub zoom_enabled: bool,
-    /// Hold-to-zoom works only while a game's launch hook has run `crosshair --game on`.
-    pub zoom_hook_only: bool,
+    /// Crosshair and zoom work only while a game's launch hook has run `crosshair --game on`.
+    pub games_only: bool,
     /// evdev key code held to zoom; 0 = none.
     pub zoom_key: u16,
 }
@@ -42,7 +42,7 @@ impl Default for Config {
             zoom_size: 150,
             zoom_factor: 3.0,
             zoom_enabled: true,
-            zoom_hook_only: false,
+            games_only: false,
             zoom_key: crate::hold::BTN_EXTRA,
         }
     }
@@ -84,7 +84,7 @@ impl Config {
                 ("dot", _) => c.dot = b,
                 ("outline", _) => c.outline = b,
                 ("zoom_enabled", _) => c.zoom_enabled = b,
-                ("zoom_hook_only", _) => c.zoom_hook_only = b,
+                ("games_only", _) => c.games_only = b,
                 ("outline_width", Some(n)) => c.outline_width = n.clamp(1, 10) as u32,
                 ("length", Some(n)) => c.length = n.clamp(0, 500) as u32,
                 ("thickness", Some(n)) => c.thickness = n.clamp(1, 100) as u32,
@@ -144,7 +144,7 @@ impl Config {
     fn to_text(self) -> String {
         let hex = |[r, g, b, a]: [u8; 4]| format!("#{r:02x}{g:02x}{b:02x}{a:02x}");
         format!(
-            "enabled={}\nlength={}\nthickness={}\ngap={}\ndot={}\ndot_size={}\noutline={}\noutline_width={}\noutline_color={}\ncolor={}\noffset_x={}\noffset_y={}\nzoom_enabled={}\nzoom_hook_only={}\nzoom_size={}\nzoom_factor={}\nzoom_key={}\n",
+            "enabled={}\nlength={}\nthickness={}\ngap={}\ndot={}\ndot_size={}\noutline={}\noutline_width={}\noutline_color={}\ncolor={}\noffset_x={}\noffset_y={}\ngames_only={}\nzoom_enabled={}\nzoom_size={}\nzoom_factor={}\nzoom_key={}\n",
             self.enabled,
             self.length,
             self.thickness,
@@ -157,8 +157,8 @@ impl Config {
             hex(self.color),
             self.offset_x,
             self.offset_y,
+            self.games_only,
             self.zoom_enabled,
-            self.zoom_hook_only,
             self.zoom_size,
             self.zoom_factor,
             self.zoom_key,
@@ -181,7 +181,7 @@ mod tests {
             zoom_factor: 2.5,
             zoom_key: 42,
             zoom_enabled: false,
-            zoom_hook_only: true,
+            games_only: true,
             outline_width: 3,
             outline_color: [9, 8, 7, 6],
             ..Config::default()

@@ -163,7 +163,12 @@ fn watch_files() -> io::Result<File> {
         let dir = CString::new(dir.as_os_str().as_bytes())?;
         // SAFETY: fd is a live inotify fd and dir a NUL-terminated path.
         let wd = unsafe {
-            libc::inotify_add_watch(fd, dir.as_ptr(), libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO)
+            libc::inotify_add_watch(
+                fd,
+                dir.as_ptr(),
+                // IN_DELETE: `--game off` removes the hook file.
+                libc::IN_CLOSE_WRITE | libc::IN_MOVED_TO | libc::IN_DELETE,
+            )
         };
         if wd < 0 {
             return Err(io::Error::last_os_error());
@@ -232,8 +237,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             };
             // Pressing zooms only while allowed; releasing always ends the zoom.
             let zoomed = state.zoom.is_some();
-            let c = &state.cfg;
-            let allowed = c.zoom_enabled && (!c.zoom_hook_only || hook_active());
+            let allowed = state.cfg.zoom_enabled && state.active();
             if (pressed && !zoomed && allowed) || (!pressed && zoomed) {
                 state.toggle_zoom();
             }
@@ -268,6 +272,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         exit: false,
         zoom: None,
         zoom_generation: 0,
+        hook: hook_active(),
         zoom_size: Arc::new(AtomicU32::new(cfg.zoom_size)),
         zoom_tx,
     };
@@ -283,9 +288,18 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         if fs::remove_file(quit_path()).is_ok() {
             break;
         }
-        if fs::remove_file(zoom_path()).is_ok() && (state.cfg.zoom_enabled || state.zoom.is_some())
-        {
+        let allowed = state.cfg.zoom_enabled && state.active();
+        if fs::remove_file(zoom_path()).is_ok() && (allowed || state.zoom.is_some()) {
             state.toggle_zoom();
+        }
+        let hook = hook_active();
+        if hook != state.hook {
+            state.hook = hook;
+            if !state.active() && state.zoom.is_some() {
+                state.toggle_zoom();
+            } else {
+                state.apply();
+            }
         }
         let now = mtime();
         if now != last {
@@ -297,7 +311,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                     tray.update(|_| {});
                 }
                 state.cfg = cfg;
-                if !cfg.zoom_enabled && state.zoom.is_some() {
+                if !(cfg.zoom_enabled && state.active()) && state.zoom.is_some() {
                     state.toggle_zoom();
                 }
                 state.zoom_size.store(cfg.zoom_size, Ordering::Relaxed);
@@ -344,11 +358,18 @@ struct State {
     exit: bool,
     zoom: Option<Zoom>,
     zoom_generation: u32,
+    /// A game's launch hook is active (`crosshair --game on`).
+    hook: bool,
     zoom_size: Arc<AtomicU32>,
     zoom_tx: channel::Sender<zoom::Event>,
 }
 
 impl State {
+    /// False while "Only in games" waits for a game: nothing is shown then.
+    fn active(&self) -> bool {
+        !self.cfg.games_only || self.hook
+    }
+
     /// Zoom circle diameter in buffer pixels, once the first frame has arrived.
     fn zoom_diameter(&self) -> Option<i32> {
         let (n, _) = self.zoom.as_ref()?.frame.as_ref()?;
@@ -454,7 +475,7 @@ impl State {
             paint_zoom(canvas, (w, h), (cx, cy), (n, data), d, 2.0 * s as f32);
         }
 
-        if c.enabled {
+        if c.enabled && (!c.games_only || self.hook) {
             let rects = c.rects(cx, cy, s);
 
             let [r, gr, b, a] = c.color;

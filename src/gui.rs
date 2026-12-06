@@ -11,7 +11,7 @@ use crate::{
     overlay,
 };
 
-const SIZE: [f32; 2] = [360.0, 784.0];
+const SIZE: [f32; 2] = [360.0, 808.0];
 const PREVIEW_H: f32 = 150.0;
 const OK: Color32 = Color32::from_rgb(90, 200, 120);
 const WARN: Color32 = Color32::from_rgb(230, 180, 60);
@@ -97,7 +97,16 @@ impl eframe::App for App {
                 ui.add_space(24.0);
                 toggle(ui, &mut c.zoom_enabled, "Zoom");
             });
-            ui.add_space(8.0);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut c.games_only, "Only while a game runs")
+                    .on_hover_text(HOOK_HELP);
+                if c.games_only && !overlay::hook_active() {
+                    ui.colored_label(WARN, "no game now: hidden")
+                        .on_hover_text(HOOK_HELP);
+                }
+            });
+            ui.add_space(4.0);
             preview(ui, c, &mut self.background, self.zoom_hovered);
             ui.add_space(4.0);
 
@@ -193,10 +202,6 @@ impl eframe::App for App {
                     (c.zoom_size as f32 * c.zoom_factor) as u32
                 ));
                 ui.end_row();
-                ui.label("Only in games");
-                ui.checkbox(&mut c.zoom_hook_only, "")
-                    .on_hover_text(HOOK_HELP);
-                ui.end_row();
             });
             self.zoom_hovered = ui.rect_contains_pointer(zoom) && c.zoom_enabled;
             if c.zoom_enabled {
@@ -259,11 +264,9 @@ impl eframe::App for App {
     }
 }
 
-const HOOK_HELP: &str = "With \"Only in games\", the hold key works only between a game's \
+const HOOK_HELP: &str = "Crosshair and zoom then work only between a game's \
 launch hooks (use the full path to crosshair). Pre-launch:\n    crosshair --game on\n\
-(also starts the overlay if needed). Post-launch:\n    crosshair --game off\n\
-Reading the key needs access to the input device: install \
-assets/70-crosshair-mouse.rules (mice) or join the input group (keyboards).";
+(also starts the overlay if needed). Post-launch:\n    crosshair --game off";
 
 /// What the hold key will actually do right now, in plain words.
 fn zoom_status(c: &Config, access: Option<&Access>) -> (Color32, String) {
@@ -275,10 +278,9 @@ fn zoom_status(c: &Config, access: Option<&Access>) -> (Color32, String) {
             format!("Can't read the device with {key}: no permission (hover for help)"),
         ),
         Some(Access::Missing) => (WARN, format!("No connected device has {key}")),
-        _ if c.zoom_hook_only && !overlay::hook_active() => (
-            WARN,
-            "Waiting for a game's launch hook (hover for help)".into(),
-        ),
+        _ if c.games_only && !overlay::hook_active() => {
+            (WARN, format!("Hold {key} to zoom once a game is running"))
+        }
         _ => (OK, format!("Ready: hold {key} to zoom")),
     }
 }
