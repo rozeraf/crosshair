@@ -393,7 +393,7 @@ impl Crop {
         let mut row = vec![0; n * 4];
         for y in 0..n {
             let start = self.offset + (y0 + y) * self.stride + x0 * 4;
-            row.copy_from_slice(&src[start..start + n * 4]);
+            copy_uncached(&src[start..start + n * 4], &mut row);
             for px in row.as_chunks::<4>().0 {
                 let (r, b) = if self.swap {
                     (px[0], px[2])
@@ -405,6 +405,38 @@ impl Crop {
         }
         Some((n, data))
     }
+}
+
+/// memcpy, but with SSE4.1 streaming loads where available: they pull whole cache lines
+/// from write-combined memory instead of one bus read per load.
+fn copy_uncached(src: &[u8], dst: &mut [u8]) {
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("sse4.1") {
+        // SAFETY: the CPU feature was checked just above.
+        unsafe { stream_copy(src, dst) };
+        return;
+    }
+    dst.copy_from_slice(src);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "sse4.1")]
+fn stream_copy(src: &[u8], dst: &mut [u8]) {
+    use std::arch::x86_64::{__m128i, _mm_storeu_si128, _mm_stream_load_si128};
+    let len = src.len().min(dst.len());
+    // Unaligned head and tail go through plain copies, the middle in aligned 16-byte loads.
+    let head = src.as_ptr().align_offset(16).min(len);
+    dst[..head].copy_from_slice(&src[..head]);
+    let mut i = head;
+    while i + 16 <= len {
+        // SAFETY: i..i + 16 is in bounds of both slices and src + i is 16-byte aligned.
+        unsafe {
+            let v = _mm_stream_load_si128(src.as_ptr().add(i).cast::<__m128i>());
+            _mm_storeu_si128(dst.as_mut_ptr().add(i).cast::<__m128i>(), v);
+        }
+        i += 16;
+    }
+    dst[i..len].copy_from_slice(&src[i..len]);
 }
 
 /// _IOW('b', 0, struct dma_buf_sync { u64 flags })
