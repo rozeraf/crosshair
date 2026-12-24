@@ -43,7 +43,7 @@ impl Default for Config {
             zoom_factor: 3.0,
             zoom_enabled: true,
             games_only: false,
-            zoom_key: crate::hold::BTN_EXTRA,
+            zoom_key: crate::keys::BTN_EXTRA,
         }
     }
 }
@@ -57,6 +57,13 @@ pub fn parse_color(v: &str) -> Option<[u8; 4]> {
         .map(u32::to_be_bytes)
 }
 
+#[cfg(windows)]
+pub fn path() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map_or_else(|| PathBuf::from("."), PathBuf::from);
+    base.join("crosshair").join("config")
+}
+
+#[cfg(not(windows))]
 pub fn path() -> PathBuf {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -94,7 +101,7 @@ impl Config {
                 ("offset_y", Some(n)) => c.offset_y = n.clamp(-2000, 2000) as i32,
                 ("zoom_size", Some(n)) => c.zoom_size = n.clamp(20, 600) as u32,
                 ("zoom_key", Some(n)) => {
-                    c.zoom_key = n.clamp(0, crate::hold::KEY_MAX.into()) as u16
+                    c.zoom_key = n.clamp(0, crate::keys::KEY_MAX.into()) as u16
                 }
                 ("zoom_factor", _) => {
                     if let Ok(f) = v.parse::<f32>() {

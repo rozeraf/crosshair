@@ -18,14 +18,11 @@ use std::{
 
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 
-/// Mouse5 / "forward" side button (niri calls it MouseForward).
-pub const BTN_EXTRA: u16 = 0x114;
-const BTN_LEFT: u16 = 0x110;
-const KEY_ESC: u16 = 1;
+use crate::keys::{Access, BTN_LEFT, KEY_ESC};
+
 const EV_KEY: u16 = 1;
-/// Bytes needed for a KEY_MAX (0x2ff) bitmap.
+/// Bytes needed for a KEY_MAX bitmap.
 const KEY_BITS: usize = 0x300 / 8;
-pub const KEY_MAX: u16 = 0x2ff;
 /// EVIOCGBIT(EV_KEY, KEY_BITS) = _IOC(_IOC_READ, 'E', 0x20 + EV_KEY, KEY_BITS)
 const EVIOCGBIT_KEY: u64 = (2 << 30) | ((KEY_BITS as u64) << 16) | (0x45 << 8) | 0x21;
 /// struct input_event on 64-bit: timeval (16) + type (2) + code (2) + value (4).
@@ -162,14 +159,6 @@ fn key_events(mut file: File, mut f: impl FnMut(u16, i32) -> bool) {
     }
 }
 
-pub enum Access {
-    Ready,
-    /// Devices exist that we may not read.
-    Denied,
-    /// No readable device has the key.
-    Missing,
-}
-
 /// Whether a device with `code` can be read right now.
 pub fn access(code: u16) -> Access {
     let mut denied = false;
@@ -180,60 +169,5 @@ pub fn access(code: u16) -> Access {
         (true, _) => Access::Ready,
         (false, true) => Access::Denied,
         (false, false) => Access::Missing,
-    }
-}
-
-/// Human-readable name for common evdev key codes.
-pub fn key_name(code: u16) -> String {
-    const ROWS: [(u16, &str); 4] = [
-        (2, "1234567890"),
-        (16, "QWERTYUIOP"),
-        (30, "ASDFGHJKL"),
-        (44, "ZXCVBNM"),
-    ];
-    for (start, keys) in ROWS {
-        if let Some(c) = code
-            .checked_sub(start)
-            .and_then(|i| keys.chars().nth(i.into()))
-        {
-            return c.to_string();
-        }
-    }
-    let name = match code {
-        15 => "Tab",
-        29 => "Left Ctrl",
-        42 => "Left Shift",
-        54 => "Right Shift",
-        56 => "Left Alt",
-        57 => "Space",
-        58 => "Caps Lock",
-        59..=68 => return format!("F{}", code - 58),
-        87 => "F11",
-        88 => "F12",
-        97 => "Right Ctrl",
-        100 => "Right Alt",
-        0x111 => "Right mouse",
-        0x112 => "Middle mouse",
-        0x113 => "Mouse4",
-        BTN_EXTRA => "Mouse5",
-        0x115 => "Mouse forward",
-        0x116 => "Mouse back",
-        _ => return format!("key {code}"),
-    };
-    name.into()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::key_name;
-
-    #[test]
-    fn names() {
-        assert_eq!(key_name(30), "A");
-        assert_eq!(key_name(11), "0");
-        assert_eq!(key_name(50), "M");
-        assert_eq!(key_name(68), "F10");
-        assert_eq!(key_name(0x114), "Mouse5");
-        assert_eq!(key_name(999), "key 999");
     }
 }

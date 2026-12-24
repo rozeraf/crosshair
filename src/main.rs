@@ -1,11 +1,26 @@
+// No console window next to the overlay and settings.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod config;
 mod gui;
+#[cfg_attr(windows, path = "windows/hold.rs")]
+#[cfg_attr(not(windows), path = "linux/hold.rs")]
 mod hold;
+mod keys;
+#[cfg_attr(windows, path = "windows/overlay.rs")]
+#[cfg_attr(not(windows), path = "linux/overlay.rs")]
 mod overlay;
+mod paint;
+#[cfg_attr(windows, path = "windows/tray.rs")]
+#[cfg_attr(not(windows), path = "linux/tray.rs")]
 mod tray;
+#[cfg_attr(windows, path = "windows/zoom.rs")]
+#[cfg_attr(not(windows), path = "linux/zoom.rs")]
 mod zoom;
 
 fn main() {
+    #[cfg(windows)]
+    overlay::attach_console();
     match std::env::args().nth(1).as_deref() {
         Some("--overlay") => {
             if let Err(e) = overlay::run() {
@@ -43,10 +58,8 @@ fn main() {
         }
         Some("-h" | "--help") => {
             println!("crosshair            open settings window (starts overlay if needed)");
-            println!("crosshair --overlay  run only the overlay (for compositor autostart)");
-            println!(
-                "crosshair --zoom     toggle center zoom of the focused window (bind it in niri)"
-            );
+            println!("crosshair --overlay  run only the overlay (for autostart)");
+            println!("crosshair --zoom     toggle center zoom (bind it to a hotkey)");
             println!(
                 "crosshair --game on|off  game launch hooks: start overlay, allow \"Only in games\" zoom"
             );

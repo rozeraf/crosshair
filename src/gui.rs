@@ -7,7 +7,8 @@ use eframe::egui::{self, Color32, RichText};
 
 use crate::{
     config::Config,
-    hold::{self, Access},
+    hold,
+    keys::{self, Access},
     overlay,
 };
 
@@ -19,8 +20,16 @@ const BAD: Color32 = Color32::from_rgb(235, 90, 80);
 
 pub fn run() -> eframe::Result {
     let cfg = Config::load();
+    let viewport = egui::ViewportBuilder::default();
+    // Wayland takes the icon from the desktop entry instead.
+    #[cfg(windows)]
+    let viewport =
+        match eframe::icon_data::from_png_bytes(include_bytes!("../assets/crosshair.png")) {
+            Ok(icon) => viewport.with_icon(icon),
+            Err(_) => viewport,
+        };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+        viewport: viewport
             .with_title("Crosshair")
             .with_app_id("crosshair")
             // Fixed size (min == max) makes niri and most tiling WMs open it floating.
@@ -161,7 +170,7 @@ impl eframe::App for App {
                     } else if c.zoom_key == 0 {
                         "Not set — click to set".into()
                     } else {
-                        hold::key_name(c.zoom_key)
+                        keys::key_name(c.zoom_key)
                     };
                     let set = ui
                         .button(text)
@@ -264,13 +273,20 @@ impl eframe::App for App {
     }
 }
 
+#[cfg(windows)]
+const HOOK_HELP: &str = "Crosshair and zoom then work only between these two commands \
+(use the full path to crosshair). Before the game:\n    crosshair --game on\n\
+(also starts the overlay if needed). After it:\n    crosshair --game off\n\
+Steam launch options for both:\n    \
+cmd /c \"crosshair --game on & %command% & crosshair --game off\"";
+#[cfg(not(windows))]
 const HOOK_HELP: &str = "Crosshair and zoom then work only between a game's \
 launch hooks (use the full path to crosshair). Pre-launch:\n    crosshair --game on\n\
 (also starts the overlay if needed). Post-launch:\n    crosshair --game off";
 
 /// What the hold key will actually do right now, in plain words.
 fn zoom_status(c: &Config, access: Option<&Access>) -> (Color32, String) {
-    let key = hold::key_name(c.zoom_key);
+    let key = keys::key_name(c.zoom_key);
     match access {
         _ if c.zoom_key == 0 => (WARN, "No hold key set".into()),
         Some(Access::Denied) => (
@@ -366,7 +382,7 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str) {
     );
 }
 
-/// Same rectangles as the overlay, 1 point = 1 logical pixel.
+/// Same rectangles as the overlay, at their real size on screen.
 fn preview(ui: &mut egui::Ui, c: &Config, background: &mut Background, zoom_hovered: bool) {
     let size = egui::vec2(ui.available_width(), PREVIEW_H);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -403,24 +419,31 @@ fn preview(ui: &mut egui::Ui, c: &Config, background: &mut Background, zoom_hove
         }
     }
     let center = rect.center();
+    // Points per overlay pixel: logical pixels on Wayland, physical ones on Windows.
+    let k = if cfg!(windows) {
+        1.0 / ui.ctx().pixels_per_point()
+    } else {
+        1.0
+    };
     let to_rect = |(x0, y0, x1, y1): (i32, i32, i32, i32), grow: f32| {
         egui::Rect::from_min_max(
-            center + egui::vec2(x0 as f32, y0 as f32),
-            center + egui::vec2(x1 as f32, y1 as f32),
+            center + egui::vec2(x0 as f32, y0 as f32) * k,
+            center + egui::vec2(x1 as f32, y1 as f32) * k,
         )
-        .expand(grow)
+        .expand(grow * k)
     };
     // Zoom area: faint whenever zoom is on, highlighted while its settings are hovered.
     if c.zoom_enabled {
-        let at = center + egui::vec2(c.offset_x as f32, c.offset_y as f32);
+        let at = center + egui::vec2(c.offset_x as f32, c.offset_y as f32) * k;
         let color = if zoom_hovered {
             WARN
         } else {
             WARN.gamma_multiply(0.35)
         };
-        painter.circle_stroke(at, c.zoom_size as f32 / 2.0, egui::Stroke::new(1.5, color));
+        let radius = c.zoom_size as f32 / 2.0 * k;
+        painter.circle_stroke(at, radius, egui::Stroke::new(1.5, color));
         painter.text(
-            at + egui::vec2(0.0, c.zoom_size as f32 / 2.0 - 4.0),
+            at + egui::vec2(0.0, radius - 4.0),
             egui::Align2::CENTER_BOTTOM,
             "zoom area",
             egui::FontId::proportional(12.0),
