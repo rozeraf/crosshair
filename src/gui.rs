@@ -10,12 +10,13 @@ use crate::{
     hold,
     keys::{self, Access},
     overlay,
+    settings::{HAS_APP_TAB, Settings},
 };
 
-const SIZE: [f32; 2] = [360.0, 808.0];
+const SIZE: [f32; 2] = [360.0, 640.0];
 const PREVIEW_H: f32 = 150.0;
-const OK: Color32 = Color32::from_rgb(90, 200, 120);
-const WARN: Color32 = Color32::from_rgb(230, 180, 60);
+pub const OK: Color32 = Color32::from_rgb(90, 200, 120);
+pub const WARN: Color32 = Color32::from_rgb(230, 180, 60);
 const BAD: Color32 = Color32::from_rgb(235, 90, 80);
 
 pub fn run() -> eframe::Result {
@@ -49,8 +50,10 @@ pub fn run() -> eframe::Result {
                 captured: Arc::default(),
                 capturing: false,
                 background: Background::Dark,
-                zoom_hovered: false,
+                zoom_highlighted: false,
                 access: None,
+                tab: Tab::Crosshair,
+                settings: Settings::new(),
             }))
         }),
     )
@@ -63,6 +66,14 @@ enum Background {
     Busy,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Crosshair,
+    Zoom,
+    Games,
+    App,
+}
+
 struct App {
     cfg: Config,
     /// Settings when the window opened, for Cancel.
@@ -72,10 +83,12 @@ struct App {
     captured: Arc<Mutex<Option<Option<u16>>>>,
     capturing: bool,
     background: Background,
-    /// Pointer over the Zoom section last frame: the preview then shows the zoom area.
-    zoom_hovered: bool,
+    /// Zoom tab open last frame: the preview then highlights the zoom area.
+    zoom_highlighted: bool,
     /// Last device access check (it opens every input device, so not every frame).
     access: Option<(Instant, u16, Access)>,
+    tab: Tab,
+    settings: Settings,
 }
 
 impl eframe::App for App {
@@ -97,6 +110,7 @@ impl eframe::App for App {
         }
         // Device access and the launch hook change outside this window.
         ui.ctx().request_repaint_after(Duration::from_secs(2));
+        self.settings.refresh(ui.ctx());
 
         egui::CentralPanel::default().show(ui, |ui| {
             ui.spacing_mut().slider_width = 140.0;
@@ -107,148 +121,180 @@ impl eframe::App for App {
                 toggle(ui, &mut c.zoom_enabled, "Zoom");
             });
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut c.games_only, "Only while a game runs")
-                    .on_hover_text(HOOK_HELP);
-                if c.games_only && !overlay::hook_active() {
-                    ui.colored_label(WARN, "no game now: hidden")
-                        .on_hover_text(HOOK_HELP);
-                }
-            });
-            ui.add_space(4.0);
-            preview(ui, c, &mut self.background, self.zoom_hovered);
+            preview(ui, c, &mut self.background, self.zoom_highlighted);
             ui.add_space(4.0);
 
-            section(ui, "Shape", true, |ui| {
-                row(
-                    ui,
-                    "Length",
-                    egui::Slider::new(&mut c.length, 0..=100).suffix(" px"),
-                );
-                row(
-                    ui,
-                    "Thickness",
-                    egui::Slider::new(&mut c.thickness, 1..=20).suffix(" px"),
-                );
-                row(
-                    ui,
-                    "Gap",
-                    egui::Slider::new(&mut c.gap, 0..=50).suffix(" px"),
-                );
-                ui.label("Center dot");
-                ui.checkbox(&mut c.dot, "");
-                ui.end_row();
-                ui.add_enabled(c.dot, egui::Label::new("Dot size"));
-                ui.add_enabled(
-                    c.dot,
-                    egui::Slider::new(&mut c.dot_size, 1..=20).suffix(" px"),
-                );
-                ui.end_row();
+            ui.horizontal(|ui| {
+                for (tab, name) in [
+                    (Tab::Crosshair, "Crosshair"),
+                    (Tab::Zoom, "Zoom"),
+                    (Tab::Games, "Games"),
+                    (Tab::App, "App"),
+                ] {
+                    if tab != Tab::App || HAS_APP_TAB {
+                        let text = RichText::new(name).size(15.0);
+                        ui.selectable_value(&mut self.tab, tab, text);
+                    }
+                }
             });
-            section(ui, "Look", true, |ui| {
-                color_row(ui, "Color", &mut c.color, true);
-                ui.label("Outline");
-                ui.checkbox(&mut c.outline, "");
-                ui.end_row();
-                ui.add_enabled(c.outline, egui::Label::new("Outline width"));
-                ui.add_enabled(
-                    c.outline,
-                    egui::Slider::new(&mut c.outline_width, 1..=5).suffix(" px"),
-                );
-                ui.end_row();
-                color_row(ui, "Outline color", &mut c.outline_color, c.outline);
-            });
-            section(ui, "Position", true, |ui| {
-                offset_row(ui, "Offset X", &mut c.offset_x);
-                offset_row(ui, "Offset Y", &mut c.offset_y);
-            });
-            let zoom = section(ui, "Zoom", c.zoom_enabled, |ui| {
-                ui.label("Hold key");
-                ui.horizontal(|ui| {
-                    let text = if self.capturing {
-                        "Press a key… (Esc cancels)".into()
-                    } else if c.zoom_key == 0 {
-                        "Not set — click to set".into()
-                    } else {
-                        keys::key_name(c.zoom_key)
-                    };
-                    let set = ui
-                        .button(text)
-                        .on_hover_text("Click, then press a key or mouse button");
-                    if set.clicked() && !self.capturing {
-                        let (captured, ctx) = (self.captured.clone(), ui.ctx().clone());
-                        match hold::capture(move |key| {
-                            if let Ok(mut c) = captured.lock() {
-                                *c = Some(key);
+            ui.separator();
+            let mut result = Ok(());
+            match self.tab {
+                Tab::Crosshair => {
+                    section(ui, "Shape", true, |ui| {
+                        row(
+                            ui,
+                            "Length",
+                            egui::Slider::new(&mut c.length, 0..=100).suffix(" px"),
+                        );
+                        row(
+                            ui,
+                            "Thickness",
+                            egui::Slider::new(&mut c.thickness, 1..=20).suffix(" px"),
+                        );
+                        row(
+                            ui,
+                            "Gap",
+                            egui::Slider::new(&mut c.gap, 0..=50).suffix(" px"),
+                        );
+                        ui.label("Center dot");
+                        ui.checkbox(&mut c.dot, "");
+                        ui.end_row();
+                        ui.add_enabled(c.dot, egui::Label::new("Dot size"));
+                        ui.add_enabled(
+                            c.dot,
+                            egui::Slider::new(&mut c.dot_size, 1..=20).suffix(" px"),
+                        );
+                        ui.end_row();
+                    });
+                    section(ui, "Look", true, |ui| {
+                        color_row(ui, "Color", &mut c.color, true);
+                        ui.label("Outline");
+                        ui.checkbox(&mut c.outline, "");
+                        ui.end_row();
+                        ui.add_enabled(c.outline, egui::Label::new("Outline width"));
+                        ui.add_enabled(
+                            c.outline,
+                            egui::Slider::new(&mut c.outline_width, 1..=5).suffix(" px"),
+                        );
+                        ui.end_row();
+                        color_row(ui, "Outline color", &mut c.outline_color, c.outline);
+                    });
+                    section(ui, "Position", true, |ui| {
+                        offset_row(ui, "Offset X", &mut c.offset_x);
+                        offset_row(ui, "Offset Y", &mut c.offset_y);
+                    });
+                }
+                Tab::Zoom => {
+                    section(ui, "Zoom", c.zoom_enabled, |ui| {
+                        ui.label("Key");
+                        ui.horizontal(|ui| {
+                            let text = if self.capturing {
+                                "Press a key… (Esc cancels)".into()
+                            } else if c.zoom_key == 0 {
+                                "Not set — click to set".into()
+                            } else {
+                                keys::key_name(c.zoom_key)
+                            };
+                            let set = ui
+                                .button(text)
+                                .on_hover_text("Click, then press a key or mouse button");
+                            if set.clicked() && !self.capturing {
+                                let (captured, ctx) = (self.captured.clone(), ui.ctx().clone());
+                                match hold::capture(move |key| {
+                                    if let Ok(mut c) = captured.lock() {
+                                        *c = Some(key);
+                                    }
+                                    ctx.request_repaint();
+                                }) {
+                                    Ok(()) => self.capturing = true,
+                                    Err(e) => self.error = Some(e),
+                                }
                             }
-                            ctx.request_repaint();
-                        }) {
-                            Ok(()) => self.capturing = true,
-                            Err(e) => self.error = Some(e),
-                        }
+                            if c.zoom_key != 0 && ui.small_button("Clear").clicked() {
+                                c.zoom_key = 0;
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Zoom in");
+                        ui.horizontal(|ui| {
+                            ui.radio_value(&mut c.zoom_toggle, false, "while held");
+                            ui.radio_value(&mut c.zoom_toggle, true, "press on / off");
+                        });
+                        ui.end_row();
+                        row(
+                            ui,
+                            "Area",
+                            egui::Slider::new(&mut c.zoom_size, 50..=400).suffix(" px"),
+                        );
+                        row(
+                            ui,
+                            "Magnify",
+                            egui::Slider::new(&mut c.zoom_factor, 1.5..=8.0)
+                                .step_by(0.5)
+                                .fixed_decimals(1)
+                                .suffix("×"),
+                        );
+                        ui.label("");
+                        ui.weak(format!(
+                            "Circle on screen: {} px",
+                            (c.zoom_size as f32 * c.zoom_factor) as u32
+                        ));
+                        ui.end_row();
+                    });
+                    if c.zoom_enabled {
+                        let waits = self.settings.waits_for_game(c);
+                        let (color, text) =
+                            zoom_status(c, self.access.as_ref().map(|a| &a.2), waits);
+                        ui.colored_label(color, text);
+                    } else {
+                        ui.weak("Zoom is off: use the switch above.");
                     }
-                    if c.zoom_key != 0 && ui.small_button("Clear").clicked() {
-                        c.zoom_key = 0;
-                    }
-                });
-                ui.end_row();
-                row(
-                    ui,
-                    "Area",
-                    egui::Slider::new(&mut c.zoom_size, 50..=400).suffix(" px"),
-                );
-                row(
-                    ui,
-                    "Magnify",
-                    egui::Slider::new(&mut c.zoom_factor, 1.5..=8.0)
-                        .step_by(0.5)
-                        .fixed_decimals(1)
-                        .suffix("×"),
-                );
-                ui.label("");
-                ui.weak(format!(
-                    "Circle on screen: {} px",
-                    (c.zoom_size as f32 * c.zoom_factor) as u32
-                ));
-                ui.end_row();
-            });
-            self.zoom_hovered = ui.rect_contains_pointer(zoom) && c.zoom_enabled;
-            if c.zoom_enabled {
-                let (color, text) = zoom_status(c, self.access.as_ref().map(|a| &a.2));
-                ui.colored_label(color, text).on_hover_text(HOOK_HELP);
-            }
-
-            if let Some(e) = &self.error {
-                ui.colored_label(BAD, e);
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui
-                    .button("Reset to defaults")
-                    .on_hover_text("Cancel undoes this")
-                    .clicked()
-                {
-                    *c = Config {
-                        enabled: c.enabled,
-                        zoom_enabled: c.zoom_enabled,
-                        ..Config::default()
-                    };
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Settings apply live, so Done just closes; Cancel restores the old ones.
-                    if ui.button("  Done  ").clicked() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
+                Tab::Games => result = self.settings.games_tab(ui, c),
+                Tab::App => result = self.settings.app_tab(ui),
+            }
+            self.zoom_highlighted = self.tab == Tab::Zoom;
+
+            // Pinned to the bottom, so the buttons stay put when tabs change.
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                ui.horizontal(|ui| {
                     if ui
-                        .button("Cancel")
-                        .on_hover_text("Restore the settings from when this window opened")
+                        .button("Reset to defaults")
+                        .on_hover_text("Cancel undoes this")
                         .clicked()
                     {
-                        *c = self.original;
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        *c = Config {
+                            enabled: c.enabled,
+                            zoom_enabled: c.zoom_enabled,
+                            ..Config::default()
+                        };
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Settings apply live, so Done just closes; Cancel restores the old ones.
+                        if ui.button("  Done  ").clicked() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if ui
+                            .button("Cancel")
+                            .on_hover_text("Restore the settings from when this window opened")
+                            .clicked()
+                        {
+                            *c = self.original;
+                            result = self.settings.cancel();
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
                 });
+                if let Some(e) = &self.error {
+                    ui.colored_label(BAD, e);
+                } else if let Some(reason) = self.settings.hidden_reason(c) {
+                    ui.colored_label(WARN, reason);
+                }
             });
+            if let Err(e) = result {
+                self.error = Some(e);
+            }
         });
         if self.cfg != before {
             if let Err(e) = self.cfg.save() {
@@ -273,43 +319,25 @@ impl eframe::App for App {
     }
 }
 
-#[cfg(windows)]
-const HOOK_HELP: &str = "Crosshair and zoom then work only between these two commands \
-(use the full path to crosshair). Before the game:\n    crosshair --game on\n\
-(also starts the overlay if needed). After it:\n    crosshair --game off\n\
-Steam launch options for both:\n    \
-cmd /c \"crosshair --game on & %command% & crosshair --game off\"";
-#[cfg(not(windows))]
-const HOOK_HELP: &str = "Crosshair and zoom then work only between a game's \
-launch hooks (use the full path to crosshair). Pre-launch:\n    crosshair --game on\n\
-(also starts the overlay if needed). Post-launch:\n    crosshair --game off";
-
-/// What the hold key will actually do right now, in plain words.
-fn zoom_status(c: &Config, access: Option<&Access>) -> (Color32, String) {
+/// What the zoom key will actually do right now, in plain words.
+fn zoom_status(c: &Config, access: Option<&Access>, waits_for_game: bool) -> (Color32, String) {
     let key = keys::key_name(c.zoom_key);
+    let verb = if c.zoom_toggle { "press" } else { "hold" };
     match access {
-        _ if c.zoom_key == 0 => (WARN, "No hold key set".into()),
+        _ if c.zoom_key == 0 => (WARN, "No zoom key set".into()),
         Some(Access::Denied) => (
             BAD,
-            format!("Can't read the device with {key}: no permission (hover for help)"),
+            format!("Can't read the device with {key}: no permission"),
         ),
         Some(Access::Missing) => (WARN, format!("No connected device has {key}")),
-        _ if c.games_only && !overlay::hook_active() => {
-            (WARN, format!("Hold {key} to zoom once a game is running"))
-        }
-        _ => (OK, format!("Ready: hold {key} to zoom")),
+        _ if waits_for_game => (WARN, format!("In a game, {verb} {key} to zoom")),
+        _ => (OK, format!("Ready: {verb} {key} to zoom")),
     }
 }
 
-/// Bold heading and a two-column grid; returns the section's area.
-fn section(
-    ui: &mut egui::Ui,
-    title: &str,
-    enabled: bool,
-    body: impl FnOnce(&mut egui::Ui),
-) -> egui::Rect {
+/// Bold heading and a two-column grid.
+fn section(ui: &mut egui::Ui, title: &str, enabled: bool, body: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(6.0);
-    let top = ui.cursor().top();
     ui.label(RichText::new(title).strong().size(15.0));
     ui.add_enabled_ui(enabled, |ui| {
         egui::Grid::new(title)
@@ -318,7 +346,6 @@ fn section(
             .min_col_width(96.0)
             .show(ui, body);
     });
-    egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top())
 }
 
 fn row(ui: &mut egui::Ui, label: &str, slider: egui::Slider) {
@@ -383,7 +410,7 @@ fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str) {
 }
 
 /// Same rectangles as the overlay, at their real size on screen.
-fn preview(ui: &mut egui::Ui, c: &Config, background: &mut Background, zoom_hovered: bool) {
+fn preview(ui: &mut egui::Ui, c: &Config, background: &mut Background, zoom_highlighted: bool) {
     let size = egui::vec2(ui.available_width(), PREVIEW_H);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter_at(rect);
@@ -432,10 +459,10 @@ fn preview(ui: &mut egui::Ui, c: &Config, background: &mut Background, zoom_hove
         )
         .expand(grow * k)
     };
-    // Zoom area: faint whenever zoom is on, highlighted while its settings are hovered.
+    // Zoom area: faint whenever zoom is on, highlighted on its tab.
     if c.zoom_enabled {
         let at = center + egui::vec2(c.offset_x as f32, c.offset_y as f32) * k;
-        let color = if zoom_hovered {
+        let color = if zoom_highlighted {
             WARN
         } else {
             WARN.gamma_multiply(0.35)

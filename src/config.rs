@@ -22,6 +22,8 @@ pub struct Config {
     pub games_only: bool,
     /// evdev key code held to zoom; 0 = none.
     pub zoom_key: u16,
+    /// The key switches zoom on and off instead of being held.
+    pub zoom_toggle: bool,
 }
 
 impl Default for Config {
@@ -44,6 +46,7 @@ impl Default for Config {
             zoom_enabled: true,
             games_only: false,
             zoom_key: crate::keys::BTN_EXTRA,
+            zoom_toggle: false,
         }
     }
 }
@@ -92,6 +95,7 @@ impl Config {
                 ("outline", _) => c.outline = b,
                 ("zoom_enabled", _) => c.zoom_enabled = b,
                 ("games_only", _) => c.games_only = b,
+                ("zoom_toggle", _) => c.zoom_toggle = b,
                 ("outline_width", Some(n)) => c.outline_width = n.clamp(1, 10) as u32,
                 ("length", Some(n)) => c.length = n.clamp(0, 500) as u32,
                 ("thickness", Some(n)) => c.thickness = n.clamp(1, 100) as u32,
@@ -114,6 +118,18 @@ impl Config {
             }
         }
         c
+    }
+
+    /// Whether a press or release of the zoom key switches the zoom. `allowed`: zoom may
+    /// start now; ending it is always possible.
+    pub fn key_switches_zoom(&self, pressed: bool, zoomed: bool, allowed: bool) -> bool {
+        if self.zoom_toggle {
+            pressed && (zoomed || allowed)
+        } else if pressed {
+            !zoomed && allowed
+        } else {
+            zoomed
+        }
     }
 
     /// Crosshair rectangles (x0, y0, x1, y1) around center (cx, cy) at integer scale s.
@@ -151,7 +167,7 @@ impl Config {
     fn to_text(self) -> String {
         let hex = |[r, g, b, a]: [u8; 4]| format!("#{r:02x}{g:02x}{b:02x}{a:02x}");
         format!(
-            "enabled={}\nlength={}\nthickness={}\ngap={}\ndot={}\ndot_size={}\noutline={}\noutline_width={}\noutline_color={}\ncolor={}\noffset_x={}\noffset_y={}\ngames_only={}\nzoom_enabled={}\nzoom_size={}\nzoom_factor={}\nzoom_key={}\n",
+            "enabled={}\nlength={}\nthickness={}\ngap={}\ndot={}\ndot_size={}\noutline={}\noutline_width={}\noutline_color={}\ncolor={}\noffset_x={}\noffset_y={}\ngames_only={}\nzoom_enabled={}\nzoom_size={}\nzoom_factor={}\nzoom_key={}\nzoom_toggle={}\n",
             self.enabled,
             self.length,
             self.thickness,
@@ -169,6 +185,7 @@ impl Config {
             self.zoom_size,
             self.zoom_factor,
             self.zoom_key,
+            self.zoom_toggle,
         )
     }
 }
@@ -187,6 +204,7 @@ mod tests {
             offset_x: -7,
             zoom_factor: 2.5,
             zoom_key: 42,
+            zoom_toggle: true,
             zoom_enabled: false,
             games_only: true,
             outline_width: 3,
@@ -195,6 +213,23 @@ mod tests {
         };
         assert!(Config::parse(&c.to_text()) == c);
         assert!(Config::parse(&Config::default().to_text()) == Config::default());
+    }
+
+    #[test]
+    fn zoom_key_modes() {
+        let hold = Config::default();
+        assert!(hold.key_switches_zoom(true, false, true));
+        assert!(!hold.key_switches_zoom(true, false, false));
+        assert!(!hold.key_switches_zoom(true, true, true));
+        assert!(hold.key_switches_zoom(false, true, false));
+        let toggle = Config {
+            zoom_toggle: true,
+            ..hold
+        };
+        assert!(toggle.key_switches_zoom(true, false, true));
+        assert!(!toggle.key_switches_zoom(true, false, false));
+        assert!(!toggle.key_switches_zoom(false, true, true));
+        assert!(toggle.key_switches_zoom(true, true, false));
     }
 
     #[test]

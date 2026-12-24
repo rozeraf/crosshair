@@ -57,6 +57,7 @@ use windows::{
 
 use crate::{
     config::{self, Config},
+    games::Games,
     hold,
     paint::{paint_crosshair, paint_zoom},
     tray,
@@ -268,9 +269,13 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             zoom: None,
             zoom_generation: 0,
             hook: hook_active(),
+            game: false,
+            games: Games::load(),
+            key_down: false,
             zoom_size: Arc::new(AtomicU32::new(cfg.zoom_size)),
             tray: tray::Tray::new(hwnd),
         };
+        state.game = state.games.focused();
         state.draw();
         STATE.set(Some(state));
 
@@ -383,6 +388,11 @@ struct State {
     zoom_generation: u32,
     /// A game's launch command is active (`crosshair --game on`).
     hook: bool,
+    /// The focused window is a game.
+    game: bool,
+    games: Games,
+    /// The zoom key is held.
+    key_down: bool,
     zoom_size: Arc<AtomicU32>,
     tray: tray::Tray,
 }
@@ -390,7 +400,7 @@ struct State {
 impl State {
     /// False while "Only in games" waits for a game: nothing is shown then.
     fn active(&self) -> bool {
-        !self.cfg.games_only || self.hook
+        !self.cfg.games_only || self.hook || self.game
     }
 
     fn zoom_allowed(&self) -> bool {
@@ -400,13 +410,15 @@ impl State {
     fn on_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
         match msg {
             WM_INPUT => {
-                // Pressing zooms only while allowed; releasing always ends the zoom.
                 for (code, pressed) in hold::events(lparam) {
                     if code != self.cfg.zoom_key || code == 0 {
                         continue;
                     }
-                    let zoomed = self.zoom.is_some();
-                    if (pressed && !zoomed && self.zoom_allowed()) || (!pressed && zoomed) {
+                    // A held keyboard key repeats its presses.
+                    let repeated = pressed && self.key_down;
+                    self.key_down = pressed;
+                    let (zoomed, allowed) = (self.zoom.is_some(), self.zoom_allowed());
+                    if !repeated && self.cfg.key_switches_zoom(pressed, zoomed, allowed) {
                         self.toggle_zoom();
                     }
                 }
@@ -437,11 +449,15 @@ impl State {
     }
 
     fn reload(&mut self) {
-        let (cfg, hook) = (Config::load(), hook_active());
-        if cfg == self.cfg && hook == self.hook {
+        let (cfg, hook, games) = (Config::load(), hook_active(), Games::load());
+        if cfg == self.cfg && hook == self.hook && games == self.games {
             return;
         }
-        (self.cfg, self.hook) = (cfg, hook);
+        if cfg.zoom_key != self.cfg.zoom_key {
+            self.key_down = false;
+        }
+        (self.cfg, self.hook, self.games) = (cfg, hook, games);
+        self.game = self.games.focused();
         self.zoom_size.store(cfg.zoom_size, Ordering::Relaxed);
         if self.zoom.is_some() && !self.zoom_allowed() {
             self.toggle_zoom();
@@ -450,13 +466,16 @@ impl State {
         }
     }
 
-    /// Moves to the focused window's monitor and back above other topmost windows.
+    /// Catches up with the focused window: whether it is a game and which monitor it is on.
+    /// Also moves back above other topmost windows.
     fn follow(&mut self) {
         let monitor = Monitor::focused(self.hwnd);
-        if monitor != self.monitor {
-            self.monitor = monitor;
+        let game = self.games.focused();
+        if monitor != self.monitor || game != self.game {
             // The capture is tied to the old monitor.
-            if self.zoom.is_some() {
+            let stop_zoom = self.zoom.is_some() && monitor != self.monitor;
+            (self.monitor, self.game) = (monitor, game);
+            if stop_zoom || (self.zoom.is_some() && !self.zoom_allowed()) {
                 self.toggle_zoom();
             }
             self.draw();

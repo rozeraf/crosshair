@@ -236,10 +236,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             let channel::Event::Msg(pressed) = event else {
                 return;
             };
-            // Pressing zooms only while allowed; releasing always ends the zoom.
             let zoomed = state.zoom.is_some();
             let allowed = state.cfg.zoom_enabled && state.active();
-            if (pressed && !zoomed && allowed) || (!pressed && zoomed) {
+            if state.cfg.key_switches_zoom(pressed, zoomed, allowed) {
                 state.toggle_zoom();
             }
         })

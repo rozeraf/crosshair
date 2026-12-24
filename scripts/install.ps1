@@ -21,7 +21,10 @@ $exe = Join-Path $BinDir 'crosshair.exe'
 cargo build --release --manifest-path "$root\Cargo.toml"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-$running = @(Get-Process crosshair -ErrorAction SilentlyContinue | Where-Object Path -eq $exe)
+$all = @(Get-Process crosshair -ErrorAction SilentlyContinue)
+$running = @($all | Where-Object Path -eq $exe)
+# Started as administrator: we can neither see its path nor close it.
+$elevated = @($all | Where-Object { -not $_.Path })
 foreach ($p in $running) {
     # Asks the windows to close first, so that the tray icon goes away too.
     taskkill /PID $p.Id | Out-Null
@@ -29,6 +32,10 @@ foreach ($p in $running) {
 }
 
 New-Item -ItemType Directory -Force $BinDir | Out-Null
+$old = "$exe.old"
+Remove-Item $old -Force -ErrorAction SilentlyContinue
+# A running program can't be overwritten, but it can be renamed.
+if ($elevated -and (Test-Path $exe)) { Move-Item $exe $old -Force }
 Copy-Item "$root\target\release\crosshair.exe" $exe -Force
 
 function New-Shortcut($folder, $arguments) {
@@ -46,3 +53,6 @@ if ($running) {
     'overlay restarted'
 }
 "installed $exe"
+if ($elevated) {
+    Write-Warning 'the old version still runs as administrator: choose Quit in its tray menu, then start Crosshair again'
+}
