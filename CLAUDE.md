@@ -1,7 +1,7 @@
 ## Layout
 
-- `src/linux/`, `src/windows/` — the same modules (`hold`, `overlay`, `settings`, `tray`, `zoom`) per platform, picked in `main.rs`; everything else is shared
-- `src/windows/games.rs` — game detection for "Only in games" (Linux relies on `--game on|off` hooks); its list is the `games` file next to the config
+- `src/linux/`, `src/windows/` — the same modules (`autostart`, `detect`, `hold`, `overlay`, `tray`, `zoom`) per platform, picked in `main.rs`; everything else is shared
+- `detect.rs` — finds the focused game for "Only in games": Win32 on Windows, niri IPC on Linux; the list is the `games` file next to the config
 - Key codes in the config are evdev numbers on both platforms
 
 ## Scripts

@@ -51,5 +51,4 @@ if pid=$(cat "$pidfile" 2>/dev/null) && grep -q -- --overlay "/proc/$pid/cmdline
 fi
 
 echo "installed $bin"
-grep -qs crosshair "${XDG_CONFIG_HOME:-$HOME/.config}/niri/config.kdl" ||
-    echo "autostart in niri: spawn-at-startup \"$bin\" \"--overlay\""
+echo "autostart: App tab in the settings window"

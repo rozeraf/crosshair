@@ -9,6 +9,7 @@ libc = "0.2.191"
 ksni = { version = "0.3.8", default-features = false, features = ["blocking", "async-io"] }
 pipewire = "0.10.1"
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+serde_json = "1"
 smithay-client-toolkit = { version = "0.21.1", default-features = false, features = ["calloop"] }
 
 [target.'cfg(windows)'.dependencies]

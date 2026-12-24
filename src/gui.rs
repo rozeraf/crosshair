@@ -10,7 +10,7 @@ use crate::{
     hold,
     keys::{self, Access},
     overlay,
-    settings::{HAS_APP_TAB, Settings},
+    settings::Settings,
 };
 
 const SIZE: [f32; 2] = [360.0, 640.0];
@@ -131,10 +131,8 @@ impl eframe::App for App {
                     (Tab::Games, "Games"),
                     (Tab::App, "App"),
                 ] {
-                    if tab != Tab::App || HAS_APP_TAB {
-                        let text = RichText::new(name).size(15.0);
-                        ui.selectable_value(&mut self.tab, tab, text);
-                    }
+                    let text = RichText::new(name).size(15.0);
+                    ui.selectable_value(&mut self.tab, tab, text);
                 }
             });
             ui.separator();

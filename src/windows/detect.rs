@@ -1,6 +1,6 @@
-//! Which windows count as a game: programs the user picked, plus any full-screen one.
+//! Tells whether the focused window is a game, and lists programs to pick from.
 
-use std::{ffi::c_void, fs, io, path::PathBuf};
+use std::ffi::c_void;
 
 use windows::{
     Win32::{
@@ -18,7 +18,7 @@ use windows::{
     core::{BOOL, PWSTR},
 };
 
-use crate::config;
+use crate::games::Games;
 
 /// Parts of Windows itself that own full-screen or ordinary-looking windows.
 const SHELL: [&str; 8] = [
@@ -32,86 +32,20 @@ const SHELL: [&str; 8] = [
     "textinputhost.exe",
 ];
 
-#[derive(Clone, PartialEq, Debug)]
-pub struct Games {
-    /// Any full-screen window counts as a game.
-    pub fullscreen: bool,
-    /// Executable names, lower case.
-    pub list: Vec<String>,
+/// Whether the focused window is a game.
+pub fn focused(games: &Games) -> bool {
+    // SAFETY: plain query.
+    let window = unsafe { GetForegroundWindow() };
+    let Some(exe) = window_exe(window) else {
+        // Some protected games hide even their name; their size still shows.
+        return games.fullscreen && is_fullscreen(window);
+    };
+    games.list.contains(&exe)
+        || (games.fullscreen && !SHELL.contains(&exe.as_str()) && is_fullscreen(window))
 }
 
-impl Default for Games {
-    fn default() -> Self {
-        Self {
-            fullscreen: true,
-            list: Vec::new(),
-        }
-    }
-}
-
-/// Next to the config, so the overlay's directory watch covers it too.
-fn path() -> PathBuf {
-    config::path().with_file_name("games")
-}
-
-impl Games {
-    pub fn load() -> Self {
-        fs::read_to_string(path()).map_or_else(|_| Self::default(), |t| Self::parse(&t))
-    }
-
-    fn parse(text: &str) -> Self {
-        let mut games = Self::default();
-        for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
-            match key.trim() {
-                "fullscreen" => games.fullscreen = value.trim() == "true",
-                "game" => games.add(value),
-                _ => {}
-            }
-        }
-        games
-    }
-
-    fn to_text(&self) -> String {
-        let mut text = format!("fullscreen={}\n", self.fullscreen);
-        for game in &self.list {
-            text += &format!("game={game}\n");
-        }
-        text
-    }
-
-    pub fn save(&self) -> io::Result<()> {
-        let path = path();
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let tmp = path.with_extension("tmp");
-        fs::write(&tmp, self.to_text())?;
-        fs::rename(tmp, path)
-    }
-
-    /// Adds an executable by name or path.
-    pub fn add(&mut self, exe: &str) {
-        let name = exe_name(exe);
-        if !name.is_empty() && !self.list.contains(&name) {
-            self.list.push(name);
-            self.list.sort();
-        }
-    }
-
-    /// Whether the focused window is a game.
-    pub fn focused(&self) -> bool {
-        // SAFETY: plain query.
-        let window = unsafe { GetForegroundWindow() };
-        let Some(exe) = window_exe(window) else {
-            // Some protected games hide even their name; their size still shows.
-            return self.fullscreen && is_fullscreen(window);
-        };
-        self.list.contains(&exe)
-            || (self.fullscreen && !SHELL.contains(&exe.as_str()) && is_fullscreen(window))
-    }
-}
-
-fn exe_name(path: &str) -> String {
+/// Lower-case file name of an executable.
+pub fn program_id(path: &str) -> String {
     let name = path.trim().rsplit(['\\', '/']).next().unwrap_or_default();
     name.to_lowercase()
 }
@@ -143,7 +77,7 @@ fn window_exe(window: HWND) -> Option<String> {
         let _ = CloseHandle(process);
         result.ok()?;
     }
-    Some(exe_name(&String::from_utf16_lossy(&buf[..len as usize])))
+    Some(program_id(&String::from_utf16_lossy(&buf[..len as usize])))
 }
 
 /// Covers its whole monitor and has no title bar. The latter tells games from maximized
@@ -222,20 +156,11 @@ unsafe extern "system" fn collect(window: HWND, found: LPARAM) -> BOOL {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::program_id;
 
     #[test]
-    fn text_round_trip() {
-        let mut games = Games {
-            fullscreen: false,
-            list: Vec::new(),
-        };
-        games.add(r"D:\Games\CS2\bin\CS2.exe");
-        games.add("cs2.exe");
-        games.add(" ");
-        games.add("a game.exe");
-        assert_eq!(games.list, ["a game.exe", "cs2.exe"]);
-        assert_eq!(Games::parse(&games.to_text()), games);
-        assert_eq!(Games::parse(""), Games::default());
+    fn ids_are_lower_case_file_names() {
+        assert_eq!(program_id(r"D:\Games\CS2\bin\CS2.exe"), "cs2.exe");
+        assert_eq!(program_id(" "), "");
     }
 }

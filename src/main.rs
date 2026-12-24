@@ -1,12 +1,13 @@
 // No console window next to the overlay and settings.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(windows)]
-#[path = "windows/autostart.rs"]
+#[cfg_attr(windows, path = "windows/autostart.rs")]
+#[cfg_attr(not(windows), path = "linux/autostart.rs")]
 mod autostart;
 mod config;
-#[cfg(windows)]
-#[path = "windows/games.rs"]
+#[cfg_attr(windows, path = "windows/detect.rs")]
+#[cfg_attr(not(windows), path = "linux/detect.rs")]
+mod detect;
 mod games;
 mod gui;
 #[cfg_attr(windows, path = "windows/hold.rs")]
@@ -17,8 +18,6 @@ mod keys;
 #[cfg_attr(not(windows), path = "linux/overlay.rs")]
 mod overlay;
 mod paint;
-#[cfg_attr(windows, path = "windows/settings.rs")]
-#[cfg_attr(not(windows), path = "linux/settings.rs")]
 mod settings;
 #[cfg_attr(windows, path = "windows/tray.rs")]
 #[cfg_attr(not(windows), path = "linux/tray.rs")]

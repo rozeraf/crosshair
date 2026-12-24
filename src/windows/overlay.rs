@@ -57,6 +57,7 @@ use windows::{
 
 use crate::{
     config::{self, Config},
+    detect,
     games::Games,
     hold,
     paint::{paint_crosshair, paint_zoom},
@@ -275,7 +276,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             zoom_size: Arc::new(AtomicU32::new(cfg.zoom_size)),
             tray: tray::Tray::new(hwnd),
         };
-        state.game = state.games.focused();
+        state.game = detect::focused(&state.games);
         state.draw();
         STATE.set(Some(state));
 
@@ -457,7 +458,7 @@ impl State {
             self.key_down = false;
         }
         (self.cfg, self.hook, self.games) = (cfg, hook, games);
-        self.game = self.games.focused();
+        self.game = detect::focused(&self.games);
         self.zoom_size.store(cfg.zoom_size, Ordering::Relaxed);
         if self.zoom.is_some() && !self.zoom_allowed() {
             self.toggle_zoom();
@@ -470,7 +471,7 @@ impl State {
     /// Also moves back above other topmost windows.
     fn follow(&mut self) {
         let monitor = Monitor::focused(self.hwnd);
-        let game = self.games.focused();
+        let game = detect::focused(&self.games);
         if monitor != self.monitor || game != self.game {
             // The capture is tied to the old monitor.
             let stop_zoom = self.zoom.is_some() && monitor != self.monitor;

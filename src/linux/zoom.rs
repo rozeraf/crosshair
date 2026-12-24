@@ -73,7 +73,8 @@ impl Drop for Capture {
     }
 }
 
-fn niri(request: &str) -> Result<String, Box<dyn Error>> {
+/// Sends a request without arguments to niri and returns its JSON reply.
+pub fn niri(request: &str) -> Result<String, Box<dyn Error>> {
     let path = std::env::var_os("NIRI_SOCKET").ok_or("NIRI_SOCKET is not set (zoom needs niri)")?;
     let mut sock = UnixStream::connect(path)?;
     sock.write_all(format!("\"{request}\"\n").as_bytes())?;

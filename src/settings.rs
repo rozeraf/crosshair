@@ -1,12 +1,12 @@
-//! Windows-only parts of the settings window: the Games and App tabs.
+//! The Games and App tabs of the settings window.
 
 use std::{
     sync::{Arc, Mutex},
-    thread,
     time::{Duration, Instant},
 };
 
 use eframe::egui::{self, RichText};
+#[cfg(windows)]
 use windows::{
     Win32::UI::Controls::Dialogs::{
         GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OPENFILENAMEW,
@@ -17,12 +17,20 @@ use windows::{
 use crate::{
     autostart,
     config::Config,
-    games::{self, Games},
+    detect,
+    games::Games,
     gui::{OK, WARN},
     overlay,
 };
 
-pub const HAS_APP_TAB: bool = true;
+#[cfg(windows)]
+const AUTOSTART: &str = "Start with Windows";
+#[cfg(not(windows))]
+const AUTOSTART: &str = "Start at login";
+
+#[cfg(not(windows))]
+const HOOK_HELP: &str = "Pre-launch:\n    crosshair --game on\nPost-launch:\n    \
+crosshair --game off\nUse the full path to crosshair. The first one also starts it if needed.";
 
 pub struct Settings {
     games: Games,
@@ -59,7 +67,7 @@ impl Settings {
             .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
         {
             self.checked = Some(Instant::now());
-            self.running = games::running();
+            self.running = detect::running();
             self.autostart = autostart::enabled();
             self.overlay = overlay::is_running();
         }
@@ -69,7 +77,7 @@ impl Settings {
     pub fn hidden_reason(&self, c: &Config) -> Option<&'static str> {
         if !self.overlay {
             Some("Not running: see the App tab")
-        } else if c.games_only && !self.games.fullscreen && self.games.list.is_empty() {
+        } else if self.waits_for_game(c) && !self.games.fullscreen && self.games.list.is_empty() {
             Some("No games chosen: always hidden")
         } else {
             None
@@ -77,7 +85,7 @@ impl Settings {
     }
 
     pub fn waits_for_game(&self, c: &Config) -> bool {
-        c.games_only
+        c.games_only && !overlay::hook_active()
     }
 
     pub fn cancel(&mut self) -> Result<(), String> {
@@ -117,7 +125,7 @@ impl Settings {
                 ui.set_width(ui.available_width());
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .max_height(150.0)
+                    .max_height(if cfg!(windows) { 150.0 } else { 110.0 })
                     .show(ui, |ui| {
                         if self.games.list.is_empty() {
                             ui.weak("Nothing here yet. Start a game and add it below.");
@@ -156,10 +164,11 @@ impl Settings {
                             }
                         });
                 });
+                #[cfg(windows)]
                 if ui.button("Browse…").clicked() {
                     let (picked, ctx) = (self.picked.clone(), ui.ctx().clone());
                     // The dialog blocks until it is closed.
-                    thread::spawn(move || {
+                    std::thread::spawn(move || {
                         if let Some(path) = open_dialog()
                             && let Ok(mut p) = picked.lock()
                         {
@@ -171,8 +180,16 @@ impl Settings {
             });
         });
         ui.add_space(4.0);
-        if c.games_only {
+        if self.waits_for_game(c) {
             ui.colored_label(WARN, "Hidden until a game is the active window.");
+        }
+        #[cfg(not(windows))]
+        {
+            if !detect::available() {
+                ui.colored_label(WARN, "Games are found automatically only under niri.");
+            }
+            ui.weak("Launcher hooks work too (hover for help)")
+                .on_hover_text(HOOK_HELP);
         }
         self.change(|games, _| {
             games.fullscreen = fullscreen;
@@ -188,7 +205,7 @@ impl Settings {
     pub fn app_tab(&mut self, ui: &mut egui::Ui) -> Result<(), String> {
         let mut result = Ok(());
         let mut on = self.autostart;
-        if ui.checkbox(&mut on, "Start with Windows").changed() {
+        if ui.checkbox(&mut on, AUTOSTART).changed() {
             result = autostart::set(on).map_err(|e| format!("failed to change autostart: {e}"));
             self.checked = None;
         }
@@ -215,6 +232,7 @@ impl Settings {
     }
 }
 
+#[cfg(windows)]
 fn open_dialog() -> Option<String> {
     let mut file = [0u16; 1024];
     let mut dialog = OPENFILENAMEW {

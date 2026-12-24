@@ -45,6 +45,8 @@ use smithay_client_toolkit::{
 
 use crate::{
     config::{self, Config},
+    detect,
+    games::{self, Games},
     hold,
     paint::{paint_crosshair, paint_zoom},
     tray::Tray,
@@ -178,8 +180,9 @@ fn watch_files() -> io::Result<File> {
     Ok(file)
 }
 
-fn mtime() -> Option<SystemTime> {
-    fs::metadata(config::path()).and_then(|m| m.modified()).ok()
+/// Of the config and the list of games.
+fn mtimes() -> [Option<SystemTime>; 2] {
+    [config::path(), games::path()].map(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
 }
 
 pub fn run() -> Result<(), Box<dyn Error>> {
@@ -243,6 +246,16 @@ pub fn run() -> Result<(), Box<dyn Error>> {
             }
         })
         .map_err(|e| e.error)?;
+    let (focus_tx, focus_rx) = channel::channel();
+    event_loop
+        .handle()
+        .insert_source(focus_rx, |event, _, state: &mut State| {
+            if let channel::Event::Msg(()) = event {
+                state.focus_changed = true;
+            }
+        })
+        .map_err(|e| e.error)?;
+    detect::watch(focus_tx);
     let zoom_key = Arc::new(AtomicU16::new(cfg.zoom_key));
     hold::watch(hold_tx, zoom_key.clone());
     event_loop
@@ -273,6 +286,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         zoom: None,
         zoom_generation: 0,
         hook: hook_active(),
+        game: false,
+        games: Games::load(),
+        focus_changed: true,
         zoom_size: Arc::new(AtomicU32::new(cfg.zoom_size)),
         zoom_tx,
     };
@@ -282,7 +298,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         .map_err(|e| eprintln!("crosshair overlay: tray unavailable: {e}"))
         .ok();
 
-    let mut last = mtime();
+    let mut last = mtimes();
     while !state.exit {
         event_loop.dispatch(None, &mut state)?;
         if fs::remove_file(quit_path()).is_ok() {
@@ -292,18 +308,11 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         if fs::remove_file(zoom_path()).is_ok() && (allowed || state.zoom.is_some()) {
             state.toggle_zoom();
         }
-        let hook = hook_active();
-        if hook != state.hook {
-            state.hook = hook;
-            if !state.active() && state.zoom.is_some() {
-                state.toggle_zoom();
-            } else {
-                state.apply();
-            }
-        }
-        let now = mtime();
+        let now = mtimes();
         if now != last {
             last = now;
+            state.games = Games::load();
+            state.focus_changed = true;
             let cfg = Config::load();
             if cfg != state.cfg {
                 if let Some(tray) = &tray {
@@ -316,6 +325,20 @@ pub fn run() -> Result<(), Box<dyn Error>> {
                 }
                 state.zoom_size.store(cfg.zoom_size, Ordering::Relaxed);
                 zoom_key.store(cfg.zoom_key, Ordering::Relaxed);
+                state.apply();
+            }
+        }
+        let hook = hook_active();
+        let game = if std::mem::take(&mut state.focus_changed) {
+            state.cfg.games_only && detect::focused(&state.games)
+        } else {
+            state.game
+        };
+        if (hook, game) != (state.hook, state.game) {
+            (state.hook, state.game) = (hook, game);
+            if !state.active() && state.zoom.is_some() {
+                state.toggle_zoom();
+            } else {
                 state.apply();
             }
         }
@@ -360,6 +383,11 @@ struct State {
     zoom_generation: u32,
     /// A game's launch hook is active (`crosshair --game on`).
     hook: bool,
+    /// The focused window is a game. Looked up only for "Only in games".
+    game: bool,
+    games: Games,
+    /// `game` may be out of date.
+    focus_changed: bool,
     zoom_size: Arc<AtomicU32>,
     zoom_tx: channel::Sender<zoom::Event>,
 }
@@ -367,7 +395,7 @@ struct State {
 impl State {
     /// False while "Only in games" waits for a game: nothing is shown then.
     fn active(&self) -> bool {
-        !self.cfg.games_only || self.hook
+        !self.cfg.games_only || self.hook || self.game
     }
 
     /// Zoom circle diameter in buffer pixels, once the first frame has arrived.
@@ -433,6 +461,7 @@ impl State {
     }
 
     fn draw(&mut self) {
+        let active = self.active();
         if !self.configured || self.pending_resize {
             return;
         }
@@ -475,7 +504,7 @@ impl State {
             paint_zoom(canvas, (w, h), (cx, cy), (n, data), d, 2.0 * s as f32);
         }
 
-        if c.enabled && (!c.games_only || self.hook) {
+        if c.enabled && active {
             paint_crosshair(canvas, (w, h), (cx, cy), s, c);
         }
 
